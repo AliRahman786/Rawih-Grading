@@ -1,27 +1,29 @@
 package com.example
 
 import android.os.Bundle
+import android.util.Log
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.*
-import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
-import androidx.compose.runtime.getValue
+import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
+import com.example.auth.FirebaseAuthManager
+import com.example.data.firebase.UserSyncProfile
+import com.example.data.firebase.UserSyncRepository
 import com.example.model.NavDestination
 import com.example.ui.components.AcademicTopBar
 import com.example.ui.components.AdaptiveNavigationScaffold
@@ -31,20 +33,75 @@ import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.RawihGradingTheme
 import com.example.util.rememberWindowDimensions
 import com.example.viewmodel.MainViewModel
+import com.google.firebase.FirebaseApp
+import com.google.firebase.auth.FirebaseAuth
+import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
     enableEdgeToEdge()
 
+    runCatching { FirebaseApp.initializeApp(this) }
+
     setContent {
+      val context = LocalContext.current
+      val coroutineScope = rememberCoroutineScope()
       val viewModel: MainViewModel = viewModel()
       val uiState by viewModel.uiState.collectAsState()
       val windowDimensions = rememberWindowDimensions()
 
+      val firebaseAuth = remember { runCatching { FirebaseAuth.getInstance() }.getOrNull() }
+      var firebaseUser by remember { mutableStateOf<FirebaseUser?>(firebaseAuth?.currentUser) }
+
+      // Observe Firebase Auth state and synchronize authenticated user profile to Firestore
+      DisposableEffect(firebaseAuth) {
+        if (firebaseAuth == null) {
+          onDispose { }
+        } else {
+          val listener = FirebaseAuth.AuthStateListener { auth ->
+            val currentUser = auth.currentUser
+            firebaseUser = currentUser
+            if (currentUser != null) {
+              coroutineScope.launch {
+                runCatching {
+                  val repo = UserSyncRepository(context)
+                  repo.upsertUserSyncProfile(
+                    UserSyncProfile(
+                      userId = currentUser.uid,
+                      displayName = currentUser.displayName ?: "Researcher",
+                      email = currentUser.email,
+                      preferredLanguage = "en"
+                    )
+                  )
+                }.onFailure { err ->
+                  Log.w("MainActivity", "Firestore profile sync skipped: ${err.message}")
+                }
+              }
+            }
+          }
+          firebaseAuth.addAuthStateListener(listener)
+          onDispose {
+            firebaseAuth.removeAuthStateListener(listener)
+          }
+        }
+      }
+
       LaunchedEffect(Unit) {
         if (uiState.allNarrators.isEmpty() && uiState.books.isEmpty()) {
           viewModel.refreshBackendData()
+        }
+        if (firebaseUser == null) {
+          FirebaseAuthManager.attemptAutoSignIn(
+            activityContext = context,
+            onSuccess = { user, idToken ->
+              firebaseUser = user
+              if (!idToken.isNullOrBlank()) {
+                viewModel.loginWithFirebaseToken(idToken)
+              }
+            }
+          )
         }
       }
 
@@ -193,7 +250,23 @@ class MainActivity : ComponentActivity() {
                 NavDestination.LIBRARY -> {
                   BookLibraryScreen(
                     books = uiState.books,
-                    language = uiState.currentLanguage
+                    language = uiState.currentLanguage,
+                    uploadStatusMessage = uiState.uploadStatusMessage,
+                    onUploadPdfVolume = { bookId, vol, titleAr, titleEn, authorAr, authorEn, filename, pdfBytes ->
+                      viewModel.uploadPdfVolume(
+                        bookId = bookId,
+                        volumeNumber = vol,
+                        titleArabic = titleAr,
+                        titleEnglish = titleEn,
+                        authorArabic = authorAr,
+                        authorEnglish = authorEn,
+                        filename = filename,
+                        pdfBytes = pdfBytes
+                      )
+                    },
+                    onRefreshBookStatus = { bookId -> viewModel.refreshBookStatus(bookId) },
+                    onOpenPdfViewer = { bookId, vol, pg -> viewModel.openPdfPageView(bookId, vol, pg) },
+                    onDismissUploadStatus = { viewModel.dismissUploadStatusMessage() }
                   )
                 }
                 NavDestination.BOOKMARKS -> {
@@ -223,12 +296,24 @@ class MainActivity : ComponentActivity() {
                     userProfile = uiState.userProfile,
                     bookmarkedCount = uiState.bookmarkedNarrators.size,
                     language = uiState.currentLanguage,
+                    firebaseUserEmail = firebaseUser?.email,
                     onNavigateToBookmarks = { viewModel.setTab(NavDestination.BOOKMARKS) },
                     onNavigateToHistory = { viewModel.setTab(NavDestination.HISTORY) },
                     onNavigateToSettings = { viewModel.setTab(NavDestination.SETTINGS) },
                     onLogin = { email, pass -> viewModel.loginUser(email, pass) },
                     onRegister = { email, pass, name -> viewModel.registerUser(email, pass, name) },
-                    onLogout = { viewModel.logoutUser() }
+                    onGoogleSignInSuccess = { user, idToken ->
+                      firebaseUser = user
+                      if (!idToken.isNullOrBlank()) {
+                        viewModel.loginWithFirebaseToken(idToken)
+                      }
+                    },
+                    onLogout = {
+                      FirebaseAuthManager.signOut(context, coroutineScope) {
+                        firebaseUser = null
+                        viewModel.logoutUser()
+                      }
+                    }
                   )
                 }
                 NavDestination.SETTINGS -> {

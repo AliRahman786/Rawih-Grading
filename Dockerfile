@@ -20,7 +20,7 @@ RUN pip install --no-cache-dir --upgrade pip && \
     pip install --no-cache-dir -r /app/backend/requirements.txt
 
 COPY backend /app/backend
-COPY alembic.ini /app/alembic.ini
+COPY backend/alembic.ini /app/alembic.ini
 
 RUN mkdir -p /tmp/rawih_local_storage && chown -R rawih:rawih /app /tmp/rawih_local_storage
 

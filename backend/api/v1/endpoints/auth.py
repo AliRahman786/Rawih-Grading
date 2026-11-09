@@ -20,6 +20,7 @@ except ImportError:
 from backend.schemas.user import (
     UserLoginRequest,
     UserRegisterRequest,
+    FirebaseLoginRequest,
     UserProfileResponse,
     AuthTokenResponse,
 )
@@ -32,6 +33,9 @@ _IN_MEMORY_SESSIONS: Dict[str, dict] = {}
 
 # Registered user credential store for standalone / unit-test environments without PostgreSQL
 _REGISTERED_USERS: Dict[str, dict] = {}
+
+# Optional test hook for deterministic Firebase ID token verification in offline test suites
+_mock_firebase_verifier = None
 
 
 def _hash_pw(password: str, salt_hex: Optional[str] = None) -> str:
@@ -73,20 +77,144 @@ def _verify_pw(password: str, stored_hash: str) -> bool:
     return hmac.compare_digest(legacy, stored_hash)
 
 
-def verify_firebase_id_token(id_token: str) -> Optional[dict]:
+def _ensure_firebase_initialized() -> bool:
     """
-    Verifies a Firebase Authentication ID token when firebase_admin is configured.
-    Returns decoded claims dict or None if verification fails or firebase_admin is not initialized.
+    Lazily initializes the Firebase Admin SDK if not already initialized, supporting
+    service account JSON credentials (FIREBASE_CREDENTIALS_PATH / GOOGLE_APPLICATION_CREDENTIALS)
+    or Application Default Credentials with GCP_PROJECT_ID / FIREBASE_PROJECT_ID.
     """
     try:
         import firebase_admin
-        from firebase_admin import auth as firebase_auth
-        if not firebase_admin._apps:
+        from firebase_admin import credentials
+        if firebase_admin._apps:
+            return True
+
+        cred_path = os.getenv("FIREBASE_CREDENTIALS_PATH") or os.getenv("GOOGLE_APPLICATION_CREDENTIALS")
+        project_id = os.getenv("FIREBASE_PROJECT_ID") or os.getenv("GCP_PROJECT_ID")
+        options = {"projectId": project_id} if project_id else None
+
+        if cred_path and os.path.isfile(cred_path):
+            cred = credentials.Certificate(cred_path)
+            firebase_admin.initialize_app(cred, options=options)
+            return True
+
+        if project_id or os.getenv("K_SERVICE"):
+            firebase_admin.initialize_app(options=options)
+            return True
+
+        return False
+    except Exception:
+        return False
+
+
+def verify_firebase_id_token(id_token: str) -> Optional[dict]:
+    """
+    Verifies a Firebase Authentication ID token using firebase_admin.auth.verify_id_token
+    (with revocation checking enabled) or the configured test verifier hook.
+    Returns decoded claims dict or None if verification fails.
+    """
+    if not id_token or not id_token.strip():
+        return None
+
+    clean_token = id_token.strip()
+    if _mock_firebase_verifier is not None:
+        try:
+            return _mock_firebase_verifier(clean_token)
+        except Exception:
             return None
-        decoded = firebase_auth.verify_id_token(id_token, check_revoked=True)
+
+    try:
+        import firebase_admin
+        from firebase_admin import auth as firebase_auth
+        if not firebase_admin._apps and not _ensure_firebase_initialized():
+            return None
+        decoded = firebase_auth.verify_id_token(clean_token, check_revoked=True)
         return decoded
     except Exception:
         return None
+
+
+def _resolve_user_from_firebase_claims(
+    firebase_claims: dict,
+    db: Optional[Session] = None
+) -> UserProfileResponse:
+    """
+    Maps verified Firebase ID token claims to a UserProfileResponse and synchronizes
+    the user record in PostgreSQL (or standalone registry) while strictly enforcing
+    server-side RBAC role determination.
+    """
+    uid = str(firebase_claims.get("uid") or firebase_claims.get("sub") or "").strip()
+    if not uid:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid Firebase token: missing subject/uid claim."
+        )
+    email = (firebase_claims.get("email") or f"{uid}@firebase.rawihgrading.org").strip().lower()
+    name = (firebase_claims.get("name") or email.split("@")[0].replace(".", " ").title()).strip()
+    # Role is strictly determined by server-side custom claims or DB record, never client input
+    claim_is_admin = bool(
+        firebase_claims.get("admin") is True
+        or firebase_claims.get("role") == "admin"
+    )
+    role = "admin" if claim_is_admin else "researcher"
+    bm_count = 0
+
+    if db and User and hasattr(db, "query"):
+        db_user = db.query(User).filter((User.id == uid) | (User.email == email)).first()
+        if db_user:
+            if not getattr(db_user, "is_active", True):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="User account is disabled."
+                )
+            role = db_user.role if not claim_is_admin else "admin"
+            uid = db_user.id
+            name = db_user.full_name or name
+            if Bookmark:
+                bm_count = db.query(Bookmark).filter(Bookmark.user_id == db_user.id).count()
+        else:
+            db_user = User(
+                id=uid,
+                email=email,
+                hashed_password=_hash_pw(secrets.token_urlsafe(32)),
+                full_name=name,
+                role=role,
+                is_active=True,
+                is_verified=bool(firebase_claims.get("email_verified", True)),
+            )
+            db.add(db_user)
+            db.commit()
+    else:
+        existing_reg = _REGISTERED_USERS.get(email)
+        if existing_reg:
+            if not existing_reg.get("is_active", True):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="User account is disabled."
+                )
+            role = existing_reg.get("role", role) if not claim_is_admin else "admin"
+            uid = existing_reg.get("id", uid)
+        else:
+            _REGISTERED_USERS[email] = {
+                "id": uid,
+                "email": email,
+                "hashed_password": _hash_pw(secrets.token_urlsafe(32)),
+                "full_name": name,
+                "role": role,
+                "is_active": True,
+            }
+
+    return UserProfileResponse(
+        id=uid,
+        email=email,
+        full_name=name,
+        role=role,
+        is_active=True,
+        member_since="1446 AH",
+        narrators_studied_count=0,
+        bookmarks_count=bm_count,
+        notes_count=0
+    )
 
 
 def get_current_user(
@@ -128,28 +256,8 @@ def get_current_user(
 
     # 2. Check Firebase ID token verification if configured
     firebase_claims = verify_firebase_id_token(token)
-    if firebase_claims and firebase_claims.get("uid"):
-        uid = firebase_claims["uid"]
-        email = firebase_claims.get("email", f"{uid}@firebase.rawihgrading.org")
-        name = firebase_claims.get("name") or email.split("@")[0].title()
-        # Role is strictly determined by server-side custom claims or DB record, never client input
-        role = "admin" if firebase_claims.get("admin") is True else "researcher"
-        if db and User:
-            db_user = db.query(User).filter((User.id == uid) | (User.email == email)).first()
-            if db_user:
-                role = db_user.role
-                uid = db_user.id
-        return UserProfileResponse(
-            id=uid,
-            email=email,
-            full_name=name,
-            role=role,
-            is_active=True,
-            member_since="1446 AH",
-            narrators_studied_count=0,
-            bookmarks_count=0,
-            notes_count=0
-        )
+    if firebase_claims and (firebase_claims.get("uid") or firebase_claims.get("sub")):
+        return _resolve_user_from_firebase_claims(firebase_claims, db=db)
 
     raise HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -305,6 +413,27 @@ def login(
     token = f"token_{secrets.token_hex(24)}"
     _IN_MEMORY_SESSIONS[token] = matched_user.model_dump()
     return AuthTokenResponse(access_token=token, user=matched_user)
+
+
+@router.post("/firebase", response_model=AuthTokenResponse, summary="Authenticate via Firebase ID Token")
+def firebase_login(
+    req: FirebaseLoginRequest,
+    db: Optional[Session] = Depends(get_db)
+):
+    """
+    Verifies a Firebase Authentication ID token, synchronizes the researcher's profile
+    in PostgreSQL with server-enforced RBAC role determination, and issues an authenticated session token.
+    """
+    claims = verify_firebase_id_token(req.id_token)
+    if not claims or not (claims.get("uid") or claims.get("sub")):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid, expired, or revoked Firebase ID token."
+        )
+    user_prof = _resolve_user_from_firebase_claims(claims, db=db)
+    token = f"token_{secrets.token_hex(24)}"
+    _IN_MEMORY_SESSIONS[token] = user_prof.model_dump()
+    return AuthTokenResponse(access_token=token, user=user_prof)
 
 
 @router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, summary="Revoke Current Session Token")

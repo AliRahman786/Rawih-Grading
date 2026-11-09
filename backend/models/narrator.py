@@ -45,6 +45,14 @@ class Narrator(TimeStampedModel):
     )
     bookmarks = relationship("Bookmark", back_populates="narrator", cascade="all, delete-orphan")
 
+    @property
+    def generation(self) -> Optional[str]:
+        return self.tabaqah
+
+    @property
+    def evaluations(self):
+        return self.statements
+
     def __repr__(self) -> str:
         return f"<Narrator id={self.id} name={self.canonical_name_english} tabaqah={self.tabaqah}>"
 

@@ -13,6 +13,9 @@ import java.io.IOException
 import java.net.ConnectException
 import java.net.SocketTimeoutException
 import java.net.UnknownHostException
+import okhttp3.MediaType.Companion.toMediaTypeOrNull
+import okhttp3.MultipartBody
+import okhttp3.RequestBody.Companion.toRequestBody
 
 object RawihRepository {
 
@@ -301,6 +304,74 @@ object RawihRepository {
     }
   }
 
+  suspend fun loginWithFirebaseIdToken(idToken: String): Result<UserProfile> = withContext(Dispatchers.IO) {
+    val cleanToken = idToken.trim()
+    if (cleanToken.isEmpty()) {
+      val msg = "Firebase ID token cannot be empty."
+      _networkError.value = msg
+      return@withContext Result.failure(IllegalArgumentException(msg))
+    }
+    _isLoading.value = true
+    _networkError.value = null
+    try {
+      val response = ApiClient.service.loginWithFirebase(FirebaseAuthRequestDto(idToken = cleanToken))
+      if (response.isSuccessful && response.body() != null) {
+        val authDto = response.body()!!
+        ApiClient.setAuthToken(authDto.accessToken)
+        val profile = UserProfile(
+          email = authDto.user.email,
+          name = authDto.user.fullName ?: authDto.user.email.substringBefore("@"),
+          titleRole = if (authDto.user.role.equals("admin", ignoreCase = true)) {
+            "Administrator • Hadith Library Curator"
+          } else {
+            "Academic Rijal & Isnad Researcher"
+          },
+          institution = "RawihGrading Research Platform",
+          memberSinceHijri = authDto.user.memberSince,
+          narratorsStudiedCount = authDto.user.narratorsStudiedCount,
+          bookmarksCount = authDto.user.bookmarksCount,
+          notesCount = authDto.user.notesCount,
+          isPreviewSession = false,
+          isLoggedIn = true
+        )
+        _userProfile.value = profile
+        refreshBookmarksFromApi()
+        refreshSearchHistoryFromApi()
+        Result.success(profile)
+      } else {
+        val msg = formatHttpError(response.code(), "Firebase Authentication")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkException(e, "Firebase Authentication")
+      _networkError.value = msg
+      Result.failure(e)
+    } finally {
+      _isLoading.value = false
+    }
+  }
+
+  suspend fun verifyBackendConnectivity(): Result<String> = withContext(Dispatchers.IO) {
+    try {
+      val response = ApiClient.service.checkHealth()
+      if (response.isSuccessful && response.body() != null) {
+        val body = response.body()!!
+        val statusMsg = "Connected to ${body.service} v${body.version} (${body.status}, DB: ${body.database})"
+        _networkError.value = null
+        Result.success(statusMsg)
+      } else {
+        val msg = formatHttpError(response.code(), "Backend health check")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkException(e, "Backend health check")
+      _networkError.value = msg
+      Result.failure(e)
+    }
+  }
+
   fun logout() {
     ApiClient.setAuthToken(null)
     _userProfile.value = UserProfile(
@@ -402,7 +473,8 @@ object RawihRepository {
             verifiedTextPdf = b.verifiedTextPdf ?: b.isVerified,
             descriptionEnglish = b.description ?: "",
             descriptionArabic = b.description ?: "",
-            descriptionRomanUrdu = b.description ?: ""
+            descriptionRomanUrdu = b.description ?: "",
+            processingStatus = b.processingStatus ?: "READY"
           )
         }
         _books.value = mapped
@@ -419,6 +491,108 @@ object RawihRepository {
       Result.failure(e)
     } finally {
       _isLoading.value = false
+    }
+  }
+
+  suspend fun refreshBookProcessingStatus(bookId: String): Result<ApiBookStatusResponse> = withContext(Dispatchers.IO) {
+    _isLoading.value = true
+    _networkError.value = null
+    try {
+      val response = ApiClient.service.getBookProcessingStatus(bookId)
+      if (response.isSuccessful && response.body() != null) {
+        val statusDto = response.body()!!
+        _books.update { currentList ->
+          currentList.map { book ->
+            if (book.id == bookId) {
+              book.copy(
+                processingStatus = statusDto.processingStatus,
+                verifiedTextPdf = statusDto.isVerified,
+                totalVolumes = statusDto.totalVolumes
+              )
+            } else {
+              book
+            }
+          }
+        }
+        recalculateLibraryStats()
+        Result.success(statusDto)
+      } else {
+        val msg = formatHttpError(response.code(), "Checking book processing status")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkException(e, "Checking book processing status")
+      _networkError.value = msg
+      Result.failure(e)
+    } finally {
+      _isLoading.value = false
+    }
+  }
+
+  suspend fun uploadPdfVolume(
+    bookId: String,
+    volumeNumber: Int,
+    titleArabic: String,
+    titleEnglish: String,
+    authorArabic: String,
+    authorEnglish: String,
+    filename: String,
+    pdfBytes: ByteArray
+  ): Result<ApiPdfUploadResponse> {
+    if (pdfBytes.isEmpty()) {
+      val msg = "Selected PDF file is empty."
+      _networkError.value = msg
+      return Result.failure(IllegalArgumentException(msg))
+    }
+    return withContext(Dispatchers.IO) {
+      _isLoading.value = true
+      _networkError.value = null
+      try {
+      val textMediaType = "text/plain".toMediaTypeOrNull()
+      val pdfMediaType = "application/pdf".toMediaTypeOrNull()
+      val safeFilename = if (filename.lowercase().endsWith(".pdf")) filename else "$filename.pdf"
+
+      val bookIdBody = bookId.trim().toRequestBody(textMediaType)
+      val volumeBody = volumeNumber.toString().toRequestBody(textMediaType)
+      val titleArBody = titleArabic.trim().toRequestBody(textMediaType)
+      val titleEnBody = titleEnglish.trim().toRequestBody(textMediaType)
+      val authorArBody = authorArabic.trim().toRequestBody(textMediaType)
+      val authorEnBody = authorEnglish.trim().toRequestBody(textMediaType)
+
+      val fileRequestBody = pdfBytes.toRequestBody(pdfMediaType)
+      val filePart = MultipartBody.Part.createFormData("file", safeFilename, fileRequestBody)
+
+      val response = ApiClient.service.uploadBookPdf(
+        bookId = bookIdBody,
+        volumeNumber = volumeBody,
+        bookTitleArabic = titleArBody,
+        bookTitleEnglish = titleEnBody,
+        authorArabic = authorArBody,
+        authorEnglish = authorEnBody,
+        file = filePart
+      )
+
+      if (response.isSuccessful && response.body() != null) {
+        val uploadDto = response.body()!!
+        fetchBooksFromApi()
+        val resolvedBookId = uploadDto.bookId ?: bookId
+        if (resolvedBookId.isNotBlank()) {
+          refreshBookProcessingStatus(resolvedBookId)
+        }
+        Result.success(uploadDto)
+      } else {
+        val msg = formatHttpError(response.code(), "Uploading PDF volume")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkException(e, "Uploading PDF volume")
+      _networkError.value = msg
+      Result.failure(e)
+    } finally {
+      _isLoading.value = false
+    }
     }
   }
 

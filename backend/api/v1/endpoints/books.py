@@ -20,12 +20,32 @@ except ImportError:
         pdf_page_number = "pdf_page_number"
 
 from backend.api.v1.endpoints.auth import require_admin
-from backend.schemas.book import BookCreate, BookDetailRead, BookRead
+from backend.schemas.book import (
+    BookCreate,
+    BookDetailRead,
+    BookProcessingStatusResponse,
+    BookRead,
+)
 from backend.schemas.user import PdfPageViewerResponse, UserProfileResponse
 from backend.services.book_service import BookService
 from backend.services.storage_service import StorageService
 
 router = APIRouter()
+
+
+def _compute_book_processing_status(book: Book, volumes: list) -> str:
+    if not volumes:
+        return "READY" if getattr(book, "is_verified", False) else "PENDING"
+    statuses = [str(getattr(v, "processing_status", "") or "").upper() for v in volumes]
+    if any(s == "FAILED" for s in statuses):
+        return "FAILED"
+    if any(s == "PROCESSING" for s in statuses):
+        return "PROCESSING"
+    if any(s == "PARTIALLY_ACCEPTED" for s in statuses):
+        return "PARTIALLY_ACCEPTED"
+    if all(s in ("READY", "ACCEPTED", "INDEXED") for s in statuses):
+        return "READY"
+    return statuses[-1] or ("READY" if getattr(book, "is_verified", False) else "PENDING")
 
 
 @router.get(
@@ -39,7 +59,12 @@ def list_books(
     limit: int = Query(50, ge=1, le=100),
     db: Session = Depends(get_db)
 ):
-    return BookService.get_all(db, skip=skip, limit=limit)
+    books = BookService.get_all(db, skip=skip, limit=limit)
+    for b in books:
+        vols = getattr(b, "volumes", None) or []
+        if not getattr(b, "processing_status", None):
+            setattr(b, "processing_status", _compute_book_processing_status(b, vols))
+    return books
 
 
 @router.get(
@@ -58,7 +83,47 @@ def get_book(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Islamic reference work with ID '{book_id}' not found"
         )
+    vols = getattr(book, "volumes", None) or []
+    if not getattr(book, "processing_status", None):
+        setattr(book, "processing_status", _compute_book_processing_status(book, vols))
     return book
+
+
+@router.get(
+    "/{book_id}/status",
+    response_model=BookProcessingStatusResponse,
+    summary="Get Book & Volume PDF Processing Status",
+    description="Retrieves real-time PostgreSQL processing status, volume storage metadata, and indexed page counts for a book."
+)
+def get_book_processing_status(
+    book_id: str,
+    db: Session = Depends(get_db)
+):
+    if db is None or not hasattr(db, "query"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database session is required to inspect book processing status."
+        )
+    book = BookService.get_by_id(db, book_id)
+    if not book:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Islamic reference work with ID '{book_id}' not found"
+        )
+    volumes = getattr(book, "volumes", None) or db.query(BookVolume).filter(BookVolume.book_id == book_id).all()
+    volumes = [v for v in volumes if getattr(v, "book_id", book_id) == book_id]
+    pages_count = sum(int(getattr(v, "total_pages", 0) or 0) for v in volumes)
+    overall_status = _compute_book_processing_status(book, volumes)
+    return BookProcessingStatusResponse(
+        book_id=book.id,
+        title_arabic=book.title_arabic,
+        title_english=book.title_english,
+        is_verified=bool(getattr(book, "is_verified", False)),
+        processing_status=overall_status,
+        total_volumes=int(getattr(book, "total_volumes", len(volumes) or 1)),
+        indexed_pages_count=pages_count,
+        volumes=volumes,
+    )
 
 
 @router.post(
@@ -148,7 +213,9 @@ def get_pdf_page_view(
         book_id=book_id,
         volume_number=volume_number,
         pdf_page_number=page_number,
-        pdf_storage_path=getattr(volume, "pdf_storage_path", None)
+        pdf_storage_path=getattr(volume, "pdf_storage_path", None),
+        db=db,
+        volume=volume
     )
 
     return PdfPageViewerResponse(
@@ -161,3 +228,39 @@ def get_pdf_page_view(
         page_text_arabic=page.page_text_arabic,
         pdf_page_url=pdf_url
     )
+
+
+@router.get(
+    "/{book_id}/volumes/{volume_number}/stream.pdf",
+    summary="Stream Stored Volume PDF",
+    description="Streams the verified PDF byte stream from Google Cloud Storage or local storage using durable PostgreSQL metadata."
+)
+def stream_pdf_volume(
+    book_id: str,
+    volume_number: int,
+    db: Optional[Session] = Depends(get_db)
+):
+    try:
+        pdf_bytes = StorageService.read_pdf_bytes(book_id=book_id, volume_number=volume_number, db=db)
+    except FileNotFoundError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=str(exc)
+        )
+    except Exception as exc:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=f"Unable to stream PDF volume from storage backend: {exc}"
+        )
+
+    try:
+        from fastapi.responses import Response
+        return Response(
+            content=pdf_bytes,
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{book_id}_vol_{volume_number}.pdf"'
+            }
+        )
+    except ImportError:
+        return pdf_bytes

@@ -79,8 +79,11 @@ class PdfUploadResponse(BaseModel):
     """
     Response returned to administrator after upload and validation.
     """
+    book_id: Optional[str] = None
+    processing_status: str = "READY"
     book: BookRead
     volume: BookVolumeRead
     validation_report: PdfValidationReport
     pages_saved: int
     message: str
+

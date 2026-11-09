@@ -22,9 +22,16 @@ class BookVolumeBase(BaseModel):
     volume_number: int = Field(..., ge=1)
     volume_title: Optional[str] = None
     total_pages: int = Field(default=0, ge=0)
+    gcs_bucket_name: Optional[str] = None
+    gcs_object_name: Optional[str] = None
     pdf_storage_path: Optional[str] = None
+    original_filename: Optional[str] = None
+    content_type: Optional[str] = "application/pdf"
+    storage_backend: Optional[str] = None
     file_size_bytes: Optional[int] = None
     pdf_sha256: Optional[str] = None
+    processing_status: str = "PENDING"
+    uploaded_at: Optional[datetime] = None
 
 
 class BookVolumeRead(BookVolumeBase):
@@ -32,8 +39,8 @@ class BookVolumeRead(BookVolumeBase):
 
     id: str
     book_id: str
-    created_at: datetime
-    updated_at: datetime
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
 
 
 class BookPageBase(BaseModel):
@@ -50,16 +57,17 @@ class BookPageRead(BookPageBase):
     id: str
     book_id: str
     volume_id: str
-    created_at: datetime
+    created_at: Optional[datetime] = None
 
 
 class BookBase(BaseModel):
-    slug: str = Field(..., max_length=128)
+    slug: Optional[str] = Field(default=None, max_length=128)
     title_arabic: str = Field(..., max_length=255)
     title_english: str = Field(..., max_length=255)
     author_arabic: str = Field(..., max_length=255)
     author_english: str = Field(..., max_length=255)
     author_death_year_hijri: Optional[int] = None
+    death_year_hijri: Optional[int] = None
     edition: Optional[str] = None
     publisher: Optional[str] = None
     editor: Optional[str] = None
@@ -67,6 +75,8 @@ class BookBase(BaseModel):
     copyright_info: Optional[str] = None
     total_volumes: int = Field(default=1, ge=1)
     is_verified: bool = False
+    verified_text_pdf: Optional[bool] = None
+    processing_status: Optional[str] = None
     description: Optional[str] = None
 
 
@@ -78,9 +88,21 @@ class BookRead(BookBase):
     model_config = ConfigDict(from_attributes=True)
 
     id: str
-    created_at: datetime
-    updated_at: datetime
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
 
 
 class BookDetailRead(BookRead):
     volumes: List[BookVolumeRead] = []
+
+
+class BookProcessingStatusResponse(BaseModel):
+    book_id: str
+    title_arabic: str
+    title_english: str
+    is_verified: bool
+    processing_status: str
+    total_volumes: int
+    indexed_pages_count: int = 0
+    volumes: List[BookVolumeRead] = []
+

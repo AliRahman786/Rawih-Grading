@@ -38,6 +38,20 @@ data class RegisterRequestDto(
 )
 
 @JsonClass(generateAdapter = true)
+data class FirebaseAuthRequestDto(
+  @param:Json(name = "id_token") val idToken: String
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiHealthResponse(
+  @param:Json(name = "status") val status: String,
+  @param:Json(name = "service") val service: String = "RawihGrading API",
+  @param:Json(name = "version") val version: String = "1.0.0",
+  @param:Json(name = "environment") val environment: String = "production",
+  @param:Json(name = "database") val database: String = "connected"
+)
+
+@JsonClass(generateAdapter = true)
 data class ApiCitation(
   @param:Json(name = "id") val id: String? = null,
   @param:Json(name = "book_id") val bookId: String = "",
@@ -92,6 +106,24 @@ data class ApiNarrator(
 )
 
 @JsonClass(generateAdapter = true)
+data class ApiBookVolume(
+  @param:Json(name = "id") val id: String = "",
+  @param:Json(name = "book_id") val bookId: String = "",
+  @param:Json(name = "volume_number") val volumeNumber: Int = 1,
+  @param:Json(name = "total_pages") val totalPages: Int = 0,
+  @param:Json(name = "pdf_storage_path") val pdfStoragePath: String? = null,
+  @param:Json(name = "gcs_bucket_name") val gcsBucketName: String? = null,
+  @param:Json(name = "gcs_object_name") val gcsObjectName: String? = null,
+  @param:Json(name = "original_filename") val originalFilename: String? = null,
+  @param:Json(name = "content_type") val contentType: String? = "application/pdf",
+  @param:Json(name = "storage_backend") val storageBackend: String? = null,
+  @param:Json(name = "file_size_bytes") val fileSizeBytes: Int? = null,
+  @param:Json(name = "pdf_sha256") val pdfSha256: String? = null,
+  @param:Json(name = "processing_status") val processingStatus: String = "READY",
+  @param:Json(name = "is_text_extractable") val isTextExtractable: Boolean = true
+)
+
+@JsonClass(generateAdapter = true)
 data class ApiBook(
   @param:Json(name = "id") val id: String,
   @param:Json(name = "title_arabic") val titleArabic: String,
@@ -103,7 +135,39 @@ data class ApiBook(
   @param:Json(name = "total_volumes") val totalVolumes: Int = 1,
   @param:Json(name = "is_verified") val isVerified: Boolean = false,
   @param:Json(name = "verified_text_pdf") val verifiedTextPdf: Boolean? = null,
-  @param:Json(name = "description") val description: String? = null
+  @param:Json(name = "description") val description: String? = null,
+  @param:Json(name = "processing_status") val processingStatus: String? = "READY",
+  @param:Json(name = "volumes") val volumes: List<ApiBookVolume> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiPdfUploadResponse(
+  @param:Json(name = "book_id") val bookId: String? = null,
+  @param:Json(name = "volume_id") val volumeId: String? = null,
+  @param:Json(name = "book_title_arabic") val bookTitleArabic: String,
+  @param:Json(name = "volume_number") val volumeNumber: Int,
+  @param:Json(name = "status") val status: String,
+  @param:Json(name = "processing_status") val processingStatus: String = "READY",
+  @param:Json(name = "total_pages_inspected") val totalPagesInspected: Int = 0,
+  @param:Json(name = "valid_arabic_pages_indexed") val validArabicPagesIndexed: Int = 0,
+  @param:Json(name = "scanned_or_empty_pages_rejected") val scannedOrEmptyPagesRejected: Int = 0,
+  @param:Json(name = "sha256_hash") val sha256Hash: String = "",
+  @param:Json(name = "storage_uri") val storageUri: String? = null,
+  @param:Json(name = "gcs_bucket_name") val gcsBucketName: String? = null,
+  @param:Json(name = "gcs_object_name") val gcsObjectName: String? = null,
+  @param:Json(name = "message") val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiBookStatusResponse(
+  @param:Json(name = "book_id") val bookId: String,
+  @param:Json(name = "title_arabic") val titleArabic: String,
+  @param:Json(name = "title_english") val titleEnglish: String,
+  @param:Json(name = "is_verified") val isVerified: Boolean = false,
+  @param:Json(name = "processing_status") val processingStatus: String = "READY",
+  @param:Json(name = "total_volumes") val totalVolumes: Int = 1,
+  @param:Json(name = "indexed_volumes_count") val indexedVolumesCount: Int = 0,
+  @param:Json(name = "volumes") val volumes: List<ApiBookVolume> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)

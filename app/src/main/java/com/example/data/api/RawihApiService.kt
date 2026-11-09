@@ -1,9 +1,17 @@
 package com.example.data.api
 
+import okhttp3.MultipartBody
+import okhttp3.RequestBody
 import retrofit2.Response
 import retrofit2.http.*
 
 interface RawihApiService {
+
+  // -------------------------------------------------------------
+  // Health & Connectivity Verification API
+  // -------------------------------------------------------------
+  @GET("api/v1/health")
+  suspend fun checkHealth(): Response<ApiHealthResponse>
 
   // -------------------------------------------------------------
   // Authentication API
@@ -13,6 +21,9 @@ interface RawihApiService {
 
   @POST("api/v1/auth/register")
   suspend fun register(@Body body: RegisterRequestDto): Response<AuthTokenDto>
+
+  @POST("api/v1/auth/firebase")
+  suspend fun loginWithFirebase(@Body body: FirebaseAuthRequestDto): Response<AuthTokenDto>
 
   @GET("api/v1/auth/me")
   suspend fun getCurrentUser(): Response<ApiUser>
@@ -47,7 +58,7 @@ interface RawihApiService {
   ): Response<ApiSearchResponse>
 
   // -------------------------------------------------------------
-  // Books & PDF Page Viewer API
+  // Books, Processing Status, & Multipart PDF Upload API
   // -------------------------------------------------------------
   @GET("api/v1/books")
   suspend fun listBooks(
@@ -59,6 +70,23 @@ interface RawihApiService {
   suspend fun getBookDetail(
     @Path("id") id: String
   ): Response<ApiBook>
+
+  @GET("api/v1/books/{book_id}/status")
+  suspend fun getBookProcessingStatus(
+    @Path("book_id") bookId: String
+  ): Response<ApiBookStatusResponse>
+
+  @Multipart
+  @POST("api/v1/admin/pdf/upload")
+  suspend fun uploadBookPdf(
+    @Part("book_id") bookId: RequestBody,
+    @Part("volume_number") volumeNumber: RequestBody,
+    @Part("book_title_arabic") bookTitleArabic: RequestBody,
+    @Part("book_title_english") bookTitleEnglish: RequestBody,
+    @Part("author_arabic") authorArabic: RequestBody,
+    @Part("author_english") authorEnglish: RequestBody,
+    @Part file: MultipartBody.Part
+  ): Response<ApiPdfUploadResponse>
 
   @GET("api/v1/books/{book_id}/volumes/{volume_number}/pages/{page_number}")
   suspend fun getPdfPageView(

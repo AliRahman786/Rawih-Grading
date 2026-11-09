@@ -426,6 +426,284 @@ class TestProductionReadinessAudit(unittest.TestCase):
         self.assertIn(health.status, ("healthy", "degraded"))
         self.assertIn(ready.status, ("ready", "degraded_ready"))
 
+    def test_10_firebase_auth_and_gcs_operational_verification(self):
+        """
+        10. Firebase Authentication & Google Cloud Storage Operational Verification:
+        - Verifies Firebase ID token authentication (POST /api/v1/auth/firebase and Bearer header),
+          revoked/invalid token rejection (401), and server-side RBAC role resolution.
+        - Operationally verifies Google Cloud Storage (google_cloud_storage) upload, metadata,
+          SHA-256 verification, V4 signed URL generation, PDF byte streaming, and deletion.
+        """
+        import backend.api.v1.endpoints.auth as auth_module
+        from backend.api.v1.endpoints.books import stream_pdf_volume
+        from backend.schemas.user import FirebaseLoginRequest
+
+        def mock_fb_verifier(id_token: str):
+            if id_token == "valid_firebase_researcher_jwt_token":
+                return {
+                    "uid": "fb_uid_researcher_1",
+                    "email": "fb_scholar@rawihgrading.org",
+                    "name": "Shaykh Ahmad",
+                    "email_verified": True,
+                }
+            if id_token == "valid_firebase_admin_jwt_token":
+                return {
+                    "uid": "fb_uid_admin_1",
+                    "email": "fb_admin@rawihgrading.org",
+                    "name": "Curator Admin",
+                    "admin": True,
+                    "email_verified": True,
+                }
+            return None
+
+        auth_module._mock_firebase_verifier = mock_fb_verifier
+        try:
+            # 1. Authenticate researcher via POST /api/v1/auth/firebase
+            fb_res = auth_module.firebase_login(
+                FirebaseLoginRequest(id_token="valid_firebase_researcher_jwt_token"),
+                db=None
+            )
+            self.assertTrue(fb_res.access_token.startswith("token_"))
+            self.assertEqual(fb_res.user.email, "fb_scholar@rawihgrading.org")
+            self.assertEqual(fb_res.user.role, "researcher")
+
+            # 2. Authenticate directly with Firebase ID token in Authorization Bearer header
+            direct_admin = get_current_user(
+                authorization="Bearer valid_firebase_admin_jwt_token",
+                db=None
+            )
+            self.assertEqual(direct_admin.role, "admin")
+            self.assertEqual(require_admin(current_user=direct_admin).id, "fb_uid_admin_1")
+
+            # 3. Revoked or forged Firebase ID token must raise 401
+            with self.assertRaises(HTTPException) as ctx_fb_bad:
+                auth_module.firebase_login(
+                    FirebaseLoginRequest(id_token="forged_or_revoked_firebase_jwt"),
+                    db=None
+                )
+            self.assertEqual(ctx_fb_bad.exception.status_code, 401)
+        finally:
+            auth_module._mock_firebase_verifier = None
+
+        # 4. Operational verification of Google Cloud Storage backend
+        class _FakeGcsBlob:
+            def __init__(self, store: dict, bucket_name: str, path: str):
+                self._store = store
+                self._bucket_name = bucket_name
+                self.name = path
+                self.metadata = {}
+
+            def upload_from_string(self, data: bytes, content_type: str = "application/pdf"):
+                self._store[self.name] = {
+                    "bytes": data,
+                    "content_type": content_type,
+                    "metadata": dict(self.metadata),
+                }
+
+            def exists(self) -> bool:
+                return self.name in self._store
+
+            def download_as_bytes(self) -> bytes:
+                return self._store[self.name]["bytes"]
+
+            def generate_signed_url(self, version: str = "v4", expiration=None, method: str = "GET") -> str:
+                return f"https://storage.googleapis.com/{self._bucket_name}/{self.name}?X-Goog-Algorithm=GOOG4-RSA-SHA256"
+
+            def delete(self):
+                self._store.pop(self.name, None)
+
+        class _FakeGcsBucket:
+            def __init__(self, name: str):
+                self.name = name
+                self.blobs = {}
+
+            def blob(self, object_path: str):
+                return _FakeGcsBlob(self.blobs, self.name, object_path)
+
+        class _FakeGcsClient:
+            def __init__(self, buckets: dict):
+                self._buckets = buckets
+
+            def bucket(self, name: str):
+                if name not in self._buckets:
+                    self._buckets[name] = _FakeGcsBucket(name)
+                return self._buckets[name]
+
+        buckets_store = {}
+        StorageService._gcs_client_factory = lambda project=None: _FakeGcsClient(buckets_store)
+        try:
+            op_status = StorageService.verify_operational_status(perform_roundtrip=True)
+            self.assertTrue(op_status["operational"])
+            self.assertEqual(op_status["active_backend"], "google_cloud_storage")
+            self.assertTrue(op_status["sha256_verified"])
+            self.assertTrue(op_status["probe_storage_uri"].startswith("gs://"))
+            self.assertIn("X-Goog-Algorithm=GOOG4-RSA-SHA256#page=1", op_status["probe_deep_link"])
+
+            # Verify PDF streaming from GCS
+            sample_pdf = build_synthetic_pdf(["قال الإمام البخاري: محمد بن مسلم الزهري ثقة."])
+            StorageService.upload_pdf_volume("b_stream_gcs", 1, sample_pdf, "vol1.pdf")
+            streamed = stream_pdf_volume("b_stream_gcs", 1)
+            streamed_bytes = getattr(streamed, "body", streamed)
+            self.assertEqual(streamed_bytes, sample_pdf)
+            StorageService.delete_pdf_volume("b_stream_gcs", 1)
+        finally:
+            StorageService._gcs_client_factory = None
+
+    def test_11_durable_postgresql_gcs_metadata_survives_restart(self):
+        """
+        Verifies:
+        1. Uploaded PDF metadata (gcs_bucket_name, gcs_object_name, pdf_storage_path,
+           pdf_sha256, file_size_bytes, content_type, processing_status) is persisted on BookVolume.
+        2. Clearing StorageService._metadata_registry (simulating backend restart) does NOT
+           break verify_stored_object, read_pdf_bytes, get_page_deep_link, or stream_pdf_volume
+           when reading from the persisted database record.
+        3. Production mode (ENVIRONMENT=production) forbids silent local fallback and reports BLOCKED
+           when GCS credentials are absent.
+        """
+        from backend.api.v1.endpoints.books import get_book_processing_status, stream_pdf_volume
+
+
+        class _FakeGcsBlob:
+            def __init__(self, store: dict, bucket_name: str, path: str):
+                self._store = store
+                self._bucket_name = bucket_name
+                self.name = path
+                self.metadata = {}
+
+            def upload_from_string(self, data: bytes, content_type: str = "application/pdf"):
+                self._store[self.name] = {
+                    "bytes": data,
+                    "content_type": content_type,
+                    "metadata": dict(self.metadata),
+                }
+
+            def exists(self) -> bool:
+                return self.name in self._store
+
+            def download_as_bytes(self) -> bytes:
+                return self._store[self.name]["bytes"]
+
+            def generate_signed_url(self, version: str = "v4", expiration=None, method: str = "GET") -> str:
+                return f"https://storage.googleapis.com/{self._bucket_name}/{self.name}?X-Goog-Algorithm=GOOG4-RSA-SHA256"
+
+            def delete(self):
+                self._store.pop(self.name, None)
+
+        class _FakeGcsBucket:
+            def __init__(self, name: str):
+                self.name = name
+                self.blobs = {}
+
+            def blob(self, object_path: str):
+                return _FakeGcsBlob(self.blobs, self.name, object_path)
+
+        class _FakeGcsClient:
+            def __init__(self, buckets: dict):
+                self._buckets = buckets
+
+            def bucket(self, name: str):
+                if name not in self._buckets:
+                    self._buckets[name] = _FakeGcsBucket(name)
+                return self._buckets[name]
+
+        buckets_store = {}
+        StorageService._gcs_client_factory = lambda project=None: _FakeGcsClient(buckets_store)
+        try:
+            book = AuditMockEntity(
+                id="b_restart_test",
+                slug="tahdhib-restart-test",
+                title_arabic="تهذيب الكمال",
+                title_english="Tahdhib al-Kamal",
+                author_arabic="المزي",
+                author_english="Al-Mizzi",
+                total_volumes=1,
+                is_verified=True,
+                volumes=[]
+            )
+
+            sample_pdf = build_synthetic_pdf(["قال يحيى بن معين: شعبة بن الحجاج ثقة ثبت حجة."])
+            meta = StorageService.upload_pdf_volume(
+                book_id=book.id,
+                volume_number=1,
+                pdf_bytes=sample_pdf,
+                original_filename="tahdhib_v1.pdf",
+                processing_status="READY"
+            )
+
+            vol = AuditMockEntity(
+                id="v_restart_1",
+                book_id=book.id,
+                volume_number=1,
+                volume_title="Volume 1",
+                total_pages=1
+            )
+            StorageService.persist_metadata_to_volume(vol, meta)
+            book.volumes = [vol]
+            db = AuditMockSession({"Book": [book], "BookVolume": [vol]})
+
+
+            # Simulate complete backend process restart: wipe in-memory _metadata_registry
+            StorageService._metadata_registry.clear()
+            self.assertEqual(len(StorageService._metadata_registry), 0)
+
+            # Verify object existence, byte stream, and signed URL purely from persisted DB record
+            self.assertTrue(
+                StorageService.verify_stored_object(
+                    book_id=book.id,
+                    volume_number=1,
+                    expected_sha256=meta.sha256_checksum,
+                    db=db
+                )
+            )
+            read_after_restart = StorageService.read_pdf_bytes(book_id=book.id, volume_number=1, db=db)
+            self.assertEqual(read_after_restart, sample_pdf)
+
+            deep_link_after_restart = StorageService.get_page_deep_link(
+                book_id=book.id,
+                volume_number=1,
+                pdf_page_number=1,
+                db=db
+            )
+            self.assertIn("X-Goog-Algorithm=GOOG4-RSA-SHA256#page=1", deep_link_after_restart)
+
+            stream_res = stream_pdf_volume(book_id=book.id, volume_number=1, db=db)
+            stream_bytes = getattr(stream_res, "body", stream_res)
+            self.assertEqual(stream_bytes, sample_pdf)
+
+            status_res = get_book_processing_status(book_id=book.id, db=db)
+            self.assertEqual(status_res.book_id, book.id)
+            self.assertEqual(status_res.processing_status, "READY")
+            self.assertEqual(status_res.indexed_pages_count, 1)
+        finally:
+            StorageService._gcs_client_factory = None
+
+        # Verify production mode without GCS credentials fails explicitly with BLOCKED
+        prev_env = os.environ.get("ENVIRONMENT")
+        prev_creds = os.environ.pop("GOOGLE_APPLICATION_CREDENTIALS", None)
+        prev_k_svc = os.environ.pop("K_SERVICE", None)
+        prev_use_gcs = os.environ.pop("RAWIH_USE_GCS", None)
+        os.environ["ENVIRONMENT"] = "production"
+        try:
+            with self.assertRaises(RuntimeError) as ctx_prod:
+                StorageService.upload_pdf_volume("b_prod_block", 1, sample_pdf, "prod.pdf")
+            self.assertIn("BLOCKED", str(ctx_prod.exception))
+
+            prod_status = StorageService.verify_operational_status(perform_roundtrip=True)
+            self.assertFalse(prod_status["operational"])
+            self.assertEqual(prod_status.get("status"), "BLOCKED")
+        finally:
+            if prev_env is not None:
+                os.environ["ENVIRONMENT"] = prev_env
+            else:
+                os.environ.pop("ENVIRONMENT", None)
+            if prev_creds is not None:
+                os.environ["GOOGLE_APPLICATION_CREDENTIALS"] = prev_creds
+            if prev_k_svc is not None:
+                os.environ["K_SERVICE"] = prev_k_svc
+            if prev_use_gcs is not None:
+                os.environ["RAWIH_USE_GCS"] = prev_use_gcs
+
 
 if __name__ == "__main__":
     unittest.main()
+

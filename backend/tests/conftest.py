@@ -5,6 +5,7 @@ from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker, Session
 
 from backend.database import Base, get_db
+import backend.models  # noqa: F401 — ensures all models (including Scholar) are registered on Base.metadata
 from backend.main import app
 
 # In-memory SQLite engine for fast, isolated unit and integration testing

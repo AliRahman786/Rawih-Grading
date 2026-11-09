@@ -16,16 +16,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.example.auth.GoogleSignInButton
 import com.example.model.Language
 import com.example.model.UserProfile
 import com.example.ui.theme.DeepNavyContainer
 import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.VerifiedEmerald
 import com.example.util.AppStrings
+import com.google.firebase.auth.FirebaseUser
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -33,17 +33,21 @@ fun UserProfileScreen(
   userProfile: UserProfile?,
   bookmarkedCount: Int,
   language: Language,
+  firebaseUserEmail: String? = null,
   onNavigateToBookmarks: () -> Unit,
   onNavigateToHistory: () -> Unit,
   onNavigateToSettings: () -> Unit,
   onLogin: (String, String) -> Unit = { _, _ -> },
   onRegister: (String, String, String) -> Unit = { _, _, _ -> },
+  onGoogleSignInSuccess: (FirebaseUser, String?) -> Unit = { _, _ -> },
+  onGoogleSignInError: (String) -> Unit = {},
   onLogout: () -> Unit = {}
 ) {
   var isRegisterMode by remember { mutableStateOf(false) }
   var emailInput by remember { mutableStateOf("") }
   var passwordInput by remember { mutableStateOf("") }
   var nameInput by remember { mutableStateOf("") }
+  var googleAuthError by remember { mutableStateOf<String?>(null) }
 
   val profile = userProfile ?: UserProfile(
     name = "Student of Hadith Sciences",
@@ -56,6 +60,8 @@ fun UserProfileScreen(
     isPreviewSession = false,
     isLoggedIn = false
   )
+
+  val isAuthenticated = profile.isLoggedIn || firebaseUserEmail != null
 
   LazyColumn(
     modifier = Modifier
@@ -89,12 +95,12 @@ fun UserProfileScreen(
               horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
               Icon(
-                if (profile.isLoggedIn) Icons.Default.LockOpen else Icons.Default.Lock,
+                if (isAuthenticated) Icons.Default.LockOpen else Icons.Default.Lock,
                 contentDescription = null,
                 tint = ElegantGold
               )
               Text(
-                text = if (profile.isLoggedIn) "Authenticated Session" else "Researcher Authentication",
+                text = if (isAuthenticated) "Authenticated Session" else "Researcher Authentication",
                 style = MaterialTheme.typography.titleMedium,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
@@ -104,21 +110,21 @@ fun UserProfileScreen(
             Box(
               modifier = Modifier
                 .clip(RoundedCornerShape(4.dp))
-                .background(if (profile.isLoggedIn) VerifiedEmerald.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant)
+                .background(if (isAuthenticated) VerifiedEmerald.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant)
                 .padding(horizontal = 8.dp, vertical = 4.dp)
             ) {
               Text(
-                text = if (profile.isLoggedIn) "CONNECTED" else "LOCAL / GUEST",
+                text = if (isAuthenticated) "CONNECTED" else "LOCAL / GUEST",
                 style = MaterialTheme.typography.labelSmall,
-                color = if (profile.isLoggedIn) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                color = if (isAuthenticated) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
                 fontWeight = FontWeight.Bold
               )
             }
           }
 
-          if (profile.isLoggedIn) {
+          if (isAuthenticated) {
             Text(
-              text = "Logged in as ${profile.email ?: profile.name}. Remote bookmarks, custom notes, and search history sync automatically with the backend.",
+              text = "Logged in as ${firebaseUserEmail ?: profile.email ?: profile.name}. Cloud profile, remote bookmarks, and search history sync automatically.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant
             )
@@ -136,9 +142,34 @@ fun UserProfileScreen(
             }
           } else {
             Text(
-              text = if (isRegisterMode) "Register a new researcher account to synchronize your study notes across devices." else "Sign in to access your cloud-synchronized bookmarks and search queries.",
+              text = if (isRegisterMode) "Register a new researcher account or sign in with Google to synchronize your study notes across devices." else "Sign in with Google (Firebase Auth) or your RawihGrading credentials to access cloud-synchronized bookmarks and search queries.",
               style = MaterialTheme.typography.bodySmall,
               color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
+            GoogleSignInButton(
+              onSignInSuccess = { user, idToken ->
+                googleAuthError = null
+                onGoogleSignInSuccess(user, idToken)
+              },
+              onSignInError = { err ->
+                googleAuthError = err
+                onGoogleSignInError(err)
+              }
+            )
+
+            googleAuthError?.let { errText ->
+              Text(
+                text = errText,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+                modifier = Modifier.testTag("google_auth_error_text")
+              )
+            }
+
+            HorizontalDivider(
+              modifier = Modifier.padding(vertical = 4.dp),
+              color = MaterialTheme.colorScheme.outline.copy(alpha = 0.3f)
             )
 
             if (isRegisterMode) {

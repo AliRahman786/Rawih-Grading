@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Integer, Boolean, Text, ForeignKey, UniqueConstraint
+from sqlalchemy import Column, String, Integer, Boolean, Text, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import relationship
 from backend.models.base import TimeStampedModel
 
@@ -42,7 +42,7 @@ class BookVolume(TimeStampedModel):
     """
     3. book_volumes:
     Represents an individual physical or digital volume of a multi-volume work.
-    Tracks total page counts and the storage path of the text-based PDF file in cloud storage.
+    Tracks total page counts and durable Google Cloud Storage object metadata in PostgreSQL.
     """
     __tablename__ = "book_volumes"
 
@@ -51,9 +51,16 @@ class BookVolume(TimeStampedModel):
     volume_number = Column(Integer, nullable=False)
     volume_title = Column(String(255), nullable=True)
     total_pages = Column(Integer, default=0, nullable=False)
+    gcs_bucket_name = Column(String(255), nullable=True)
+    gcs_object_name = Column(String(512), nullable=True)
     pdf_storage_path = Column(String(512), nullable=True)  # Cloud storage URI (e.g., gs://rawih-books/...)
+    original_filename = Column(String(255), nullable=True)
+    content_type = Column(String(128), default="application/pdf", nullable=True)
+    storage_backend = Column(String(64), default="google_cloud_storage", nullable=True)
     file_size_bytes = Column(Integer, nullable=True)
     pdf_sha256 = Column(String(64), nullable=True, index=True)
+    processing_status = Column(String(32), default="PENDING", nullable=False, index=True)
+    uploaded_at = Column(DateTime(timezone=True), nullable=True)
 
     __table_args__ = (
         UniqueConstraint("book_id", "volume_number", name="uq_book_volume_number"),
@@ -65,7 +72,7 @@ class BookVolume(TimeStampedModel):
     citations = relationship("Citation", back_populates="volume")
 
     def __repr__(self) -> str:
-        return f"<BookVolume id={self.id} book_id={self.book_id} vol={self.volume_number}>"
+        return f"<BookVolume id={self.id} book_id={self.book_id} vol={self.volume_number} status={self.processing_status}>"
 
 
 class BookPage(TimeStampedModel):

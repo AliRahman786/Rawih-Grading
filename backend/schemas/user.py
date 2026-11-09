@@ -36,6 +36,10 @@ class UserRegisterRequest(BaseModel):
     role: Optional[str] = Field(default="researcher")
 
 
+class FirebaseLoginRequest(BaseModel):
+    id_token: str = Field(..., min_length=10, description="Firebase Authentication ID token from Android client")
+
+
 class UserProfileResponse(BaseModel):
     id: str
     email: str

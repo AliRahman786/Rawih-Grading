@@ -7,18 +7,30 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.net.URI
 import java.util.concurrent.TimeUnit
 
 object ApiClient {
 
-  const val PRODUCTION_BASE_URL = "https://api.rawihgrading.org/"
+  const val UNCONFIGURED_RELEASE_PLACEHOLDER_URL = "https://unconfigured-backend.invalid/"
   const val DEVELOPMENT_BASE_URL = "http://10.0.2.2:8000/"
 
-  val DEFAULT_BASE_URL: String = if (BuildConfig.DEBUG) {
-    DEVELOPMENT_BASE_URL
-  } else {
-    PRODUCTION_BASE_URL
+  private val configuredBuildUrl: String = try {
+    BuildConfig::class.java.getDeclaredField("API_BASE_URL").get(null) as? String ?: ""
+  } catch (_: Exception) {
+    ""
+  }.trim()
+
+  val DEFAULT_BASE_URL: String = when {
+    configuredBuildUrl.isNotEmpty() && validateBaseUrl(configuredBuildUrl, enforceProductionRules = !BuildConfig.DEBUG).isSuccess ->
+      validateBaseUrl(configuredBuildUrl, enforceProductionRules = !BuildConfig.DEBUG).getOrThrow()
+    BuildConfig.DEBUG -> DEVELOPMENT_BASE_URL
+    else -> UNCONFIGURED_RELEASE_PLACEHOLDER_URL
   }
+
+  val isReleaseEndpointConfigured: Boolean
+    get() = currentBaseUrl != UNCONFIGURED_RELEASE_PLACEHOLDER_URL &&
+        !currentBaseUrl.contains("unconfigured-backend.invalid")
 
   private var currentBaseUrl: String = DEFAULT_BASE_URL
   private var authToken: String? = null
@@ -36,7 +48,10 @@ object ApiClient {
       builder.header("Authorization", "Bearer $token")
     }
     builder.header("Accept", "application/json")
-    builder.header("Content-Type", "application/json")
+    // Preserve multipart/form-data Content-Type with boundary when uploading PDFs
+    if (original.body == null || original.body?.contentType() == null) {
+      builder.header("Content-Type", "application/json")
+    }
 
     val response = chain.proceed(builder.build())
     if (response.code == 401 && authToken != null) {
@@ -50,7 +65,7 @@ object ApiClient {
     .addInterceptor(authInterceptor)
     .connectTimeout(15, TimeUnit.SECONDS)
     .readTimeout(30, TimeUnit.SECONDS)
-    .writeTimeout(30, TimeUnit.SECONDS)
+    .writeTimeout(60, TimeUnit.SECONDS)
     .retryOnConnectionFailure(true)
     .build()
 
@@ -67,9 +82,30 @@ object ApiClient {
       .build()
   }
 
+  private fun isPrivateLanOrLoopbackHost(host: String): Boolean {
+    val h = host.lowercase().trim()
+    if (h == "localhost" || h == "127.0.0.1" || h == "10.0.2.2" || h == "0.0.0.0" || h.endsWith(".local")) {
+      return true
+    }
+    if (h.startsWith("192.168.") || h.startsWith("10.")) {
+      return true
+    }
+    val parts = h.split(".")
+    if (parts.size == 4 && parts[0] == "172") {
+      val secondOctet = parts[1].toIntOrNull()
+      if (secondOctet != null && secondOctet in 16..31) {
+        return true
+      }
+    }
+    return false
+  }
+
   /**
    * Validates a candidate API base URL.
-   * In production (enforceProductionRules = true), requires HTTPS and forbids localhost or 10.0.2.2.
+   * In production/release mode (enforceProductionRules = true):
+   * - Requires HTTPS.
+   * - Forbids localhost, 127.0.0.1, emulator loopback (10.0.2.2), and private LAN addresses.
+   * - Forbids unverified placeholder domains.
    */
   fun validateBaseUrl(url: String, enforceProductionRules: Boolean = !BuildConfig.DEBUG): Result<String> {
     val clean = url.trim()
@@ -79,13 +115,27 @@ object ApiClient {
     if (!clean.startsWith("https://") && !clean.startsWith("http://")) {
       return Result.failure(IllegalArgumentException("API Base URL must start with https:// or http://"))
     }
+    val parsedHost = try {
+      URI(clean).host ?: ""
+    } catch (_: Exception) {
+      ""
+    }
+    if (parsedHost.isBlank()) {
+      return Result.failure(IllegalArgumentException("API Base URL must contain a valid hostname."))
+    }
     if (enforceProductionRules) {
       if (!clean.startsWith("https://")) {
         return Result.failure(IllegalArgumentException("Production API Base URL must use HTTPS."))
       }
-      val lower = clean.lowercase()
-      if (lower.contains("localhost") || lower.contains("127.0.0.1") || lower.contains("10.0.2.2")) {
-        return Result.failure(IllegalArgumentException("Production API Base URL cannot use localhost or emulator loopback (10.0.2.2)."))
+      if (isPrivateLanOrLoopbackHost(parsedHost)) {
+        return Result.failure(
+          IllegalArgumentException("Production API Base URL cannot use localhost, emulator loopback (10.0.2.2), or private LAN addresses.")
+        )
+      }
+      if (parsedHost.contains("unconfigured-backend.invalid")) {
+        return Result.failure(
+          IllegalArgumentException("BLOCKED: Production API Base URL is not configured.")
+        )
       }
     }
     val normalized = if (clean.endsWith("/")) clean else "$clean/"
@@ -104,7 +154,9 @@ object ApiClient {
   }
 
   fun resetToDefaultBaseUrl() {
-    setBaseUrl(DEFAULT_BASE_URL, enforceProductionRules = false)
+    currentBaseUrl = DEFAULT_BASE_URL
+    retrofit = buildRetrofit(currentBaseUrl)
+    service = retrofit.create(RawihApiService::class.java)
   }
 
   fun getBaseUrl(): String = currentBaseUrl

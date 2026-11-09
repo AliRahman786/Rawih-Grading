@@ -94,7 +94,7 @@ fun SettingsScreen(
           }
 
           Text(
-            text = "Android emulator loopback defaults to http://10.0.2.2:8000/. For physical device testing, enter your workstation LAN IP.",
+            text = "Enter your deployed Google Cloud Run HTTPS URL (e.g. https://rawihgrading-api-prod-xxxx.a.run.app) or staging endpoint. Release builds require HTTPS and reject private LAN or loopback addresses.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -102,8 +102,8 @@ fun SettingsScreen(
           OutlinedTextField(
             value = enteredBaseUrl,
             onValueChange = { enteredBaseUrl = it },
-            label = { Text("API Base URL") },
-            placeholder = { Text("http://10.0.2.2:8000/") },
+            label = { Text("Cloud Run / API Base URL") },
+            placeholder = { Text("https://rawihgrading-api-xxxx.a.run.app/") },
             singleLine = true,
             modifier = Modifier
               .fillMaxWidth()

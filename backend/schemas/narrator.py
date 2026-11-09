@@ -52,17 +52,24 @@ class NarratorRelationshipRead(NarratorRelationshipBase):
 
 
 class NarratorBase(BaseModel):
-    canonical_name_arabic: str = Field(..., max_length=255)
-    canonical_name_english: str = Field(..., max_length=255)
+    canonical_name_arabic: Optional[str] = Field(None, max_length=255)
+    canonical_name_english: Optional[str] = Field(None, max_length=255)
+    name_arabic: Optional[str] = Field(None, max_length=255)
+    name_english: Optional[str] = Field(None, max_length=255)
     kunya_arabic: Optional[str] = Field(None, max_length=128)
     kunya_english: Optional[str] = Field(None, max_length=128)
+    kunya: Optional[str] = Field(None, max_length=128)
     laqab_arabic: Optional[str] = Field(None, max_length=128)
     nasab_arabic: Optional[str] = None
-    tabaqah: str = Field(..., max_length=128)
+    tabaqah: Optional[str] = Field(None, max_length=128)
+    generation: Optional[str] = Field(None, max_length=128)
+    overall_grade_arabic: Optional[str] = None
+    overall_grade_english: Optional[str] = None
     birth_year_hijri: Optional[int] = None
     death_year_hijri: Optional[int] = None
     places_of_stay: Optional[str] = Field(None, max_length=255)
     biography_summary: Optional[str] = None
+    biography: Optional[str] = None
 
 
 class NarratorCreate(NarratorBase):
@@ -89,14 +96,15 @@ class NarratorRead(NarratorBase):
     id: str
     normalized_search_name: Optional[str] = None
     normalized_search_translit: Optional[str] = None
-    created_at: datetime
-    updated_at: datetime
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
 
 
 class NarratorDetailRead(NarratorRead):
     aliases: List[NarratorAliasRead] = []
     teacher_relationships: List[NarratorRelationshipRead] = []
     statements: List[ScholarlyStatementRead] = []
+    evaluations: List[ScholarlyStatementRead] = []
 
 
 class NarratorMatchResult(BaseModel):

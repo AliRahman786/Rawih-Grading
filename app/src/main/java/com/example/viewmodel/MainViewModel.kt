@@ -35,7 +35,8 @@ data class MainUiState(
   val isLoading: Boolean = false,
   val networkError: String? = null,
   val apiBaseUrl: String = RawihRepository.apiBaseUrl.value,
-  val pdfViewerData: PdfPageViewerData? = null
+  val pdfViewerData: PdfPageViewerData? = null,
+  val uploadStatusMessage: String? = null
 )
 
 class MainViewModel : ViewModel() {
@@ -182,12 +183,24 @@ class MainViewModel : ViewModel() {
     }
   }
 
+  fun loginWithFirebaseToken(idToken: String) {
+    viewModelScope.launch {
+      RawihRepository.loginWithFirebaseIdToken(idToken)
+    }
+  }
+
+  fun checkBackendHealth() {
+    viewModelScope.launch {
+      RawihRepository.verifyBackendConnectivity()
+    }
+  }
+
   fun logoutUser() {
     RawihRepository.logout()
   }
 
   // -------------------------------------------------------------
-  // PDF Page Viewer Actions
+  // PDF Page Viewer, Upload, & Processing Status Actions
   // -------------------------------------------------------------
   fun openPdfPageView(bookId: String, volumeNumber: Int, pageNumber: Int) {
     viewModelScope.launch {
@@ -197,6 +210,60 @@ class MainViewModel : ViewModel() {
 
   fun dismissPdfViewer() {
     RawihRepository.dismissPdfViewer()
+  }
+
+  fun refreshBookStatus(bookId: String) {
+    viewModelScope.launch {
+      val res = RawihRepository.refreshBookProcessingStatus(bookId)
+      res.onSuccess { statusDto ->
+        _uiState.update {
+          it.copy(
+            uploadStatusMessage = "Book '${statusDto.titleEnglish}' status: ${statusDto.processingStatus} (${statusDto.indexedVolumesCount}/${statusDto.totalVolumes} volumes indexed)"
+          )
+        }
+      }
+    }
+  }
+
+  fun uploadPdfVolume(
+    bookId: String,
+    volumeNumber: Int,
+    titleArabic: String,
+    titleEnglish: String,
+    authorArabic: String,
+    authorEnglish: String,
+    filename: String,
+    pdfBytes: ByteArray
+  ) {
+    viewModelScope.launch {
+      val res = RawihRepository.uploadPdfVolume(
+        bookId = bookId,
+        volumeNumber = volumeNumber,
+        titleArabic = titleArabic,
+        titleEnglish = titleEnglish,
+        authorArabic = authorArabic,
+        authorEnglish = authorEnglish,
+        filename = filename,
+        pdfBytes = pdfBytes
+      )
+      res.onSuccess { dto ->
+        _uiState.update {
+          it.copy(
+            uploadStatusMessage = "Uploaded ${dto.bookTitleArabic} Vol. ${dto.volumeNumber}: ${dto.processingStatus} (${dto.validArabicPagesIndexed}/${dto.totalPagesInspected} pages indexed)"
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            uploadStatusMessage = "Upload failed: ${err.message ?: "Unknown error"}"
+          )
+        }
+      }
+    }
+  }
+
+  fun dismissUploadStatusMessage() {
+    _uiState.update { it.copy(uploadStatusMessage = null) }
   }
 
   // -------------------------------------------------------------

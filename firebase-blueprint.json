@@ -1,0 +1,55 @@
+{
+  "entities": {
+    "UserSyncProfile": {
+      "title": "UserSyncProfile",
+      "description": "Cloud-synchronized researcher profile and study preferences scoped per authenticated Firebase user.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the researcher."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "Display name of the researcher (1-120 chars)."
+        },
+        "email": {
+          "type": "string",
+          "description": "Email address associated with the researcher's Google account (max 255 chars)."
+        },
+        "preferredLanguage": {
+          "type": "string",
+          "enum": ["en", "ar", "ur"],
+          "description": "Researcher's preferred UI language code."
+        },
+        "bookmarkedNarratorIds": {
+          "type": "array",
+          "description": "Bounded list (max 50) of bookmarked narrator IDs synchronized across devices."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server creation timestamp (clients must submit FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp (clients must submit FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "preferredLanguage",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "UserSyncProfile",
+      "description": "Per-user researcher synchronization document isolated by Firebase Auth UID."
+    }
+  }
+}

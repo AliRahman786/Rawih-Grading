@@ -85,7 +85,8 @@ data class IslamicBook(
   val verifiedTextPdf: Boolean,
   val descriptionEnglish: String,
   val descriptionArabic: String,
-  val descriptionRomanUrdu: String
+  val descriptionRomanUrdu: String,
+  val processingStatus: String = "READY"
 )
 
 data class MethodologyTier(

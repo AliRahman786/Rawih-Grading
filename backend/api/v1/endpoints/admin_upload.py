@@ -1,5 +1,6 @@
 import re
 import uuid
+from datetime import datetime, timezone
 from typing import Optional
 from backend.api.fastapi_compat import APIRouter, Depends, HTTPException, status
 try:
@@ -72,6 +73,19 @@ def _validate_upload_security(file: UploadFile, content: bytes) -> str:
     return sanitize_pdf_filename(getattr(file, "filename", None))
 
 
+@router.get(
+    "/storage-status",
+    summary="Verify Cloud & Local PDF Storage Operational Status (Admin Only)",
+    description="Executes an end-to-end operational probe of Google Cloud Storage or the local storage adapter."
+)
+def get_storage_operational_status(
+    perform_roundtrip: bool = True,
+    current_admin: UserProfileResponse = Depends(require_admin),
+    db: Optional[Session] = Depends(get_db)
+):
+    return StorageService.verify_operational_status(perform_roundtrip=perform_roundtrip, db=db)
+
+
 @router.post(
     "/validate",
     response_model=PdfValidationReport,
@@ -120,10 +134,20 @@ async def upload_and_process_pdf(
     db: Session = Depends(get_db)
 ):
     """
-    Uploads a classical Islamic PDF volume, stores the raw PDF via StorageService (GCS or local adapter),
-    extracts text page-by-page, and indexes pages into PostgreSQL.
-    Rejects PDFs with status 'REJECTED' with 422 Unprocessable Entity.
+    Uploads a classical Islamic PDF volume:
+    1. Verifies ADMIN role.
+    2. Validates PDF integrity and Arabic text layer (rejecting image-only/scanned PDFs with 422).
+    3. Computes SHA-256 checksum and prevents duplicate volumes/files.
+    4. Uploads unchanged original PDF to Google Cloud Storage (or local adapter in dev) and verifies object existence.
+    5. Persists Book and BookVolume (including durable GCS bucket/object/URI/SHA256 metadata) in PostgreSQL.
+    6. Runs BookIndexingPipeline and updates accurate processing_status (READY, PARTIALLY_ACCEPTED, FAILED).
     """
+    if db is None or not hasattr(db, "query"):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="PostgreSQL database session is unavailable."
+        )
+
     pdf_bytes = await file.read()
     safe_filename = _validate_upload_security(file, pdf_bytes)
 
@@ -149,7 +173,9 @@ async def upload_and_process_pdf(
         (Book.title_arabic == title_arabic) | (Book.slug == generated_slug)
     ).first()
 
+    created_new_book = False
     if not book:
+        created_new_book = True
         book = Book(
             id=str(uuid.uuid4()),
             slug=generated_slug,
@@ -164,7 +190,7 @@ async def upload_and_process_pdf(
             publication_year=publication_year,
             copyright_info=copyright_info,
             total_volumes=number_of_volumes,
-            is_verified=(report.status == "ACCEPTED"),
+            is_verified=False,  # Set to True only after indexing completes for ACCEPTED PDFs
             description=description,
         )
         db.add(book)
@@ -174,8 +200,6 @@ async def upload_and_process_pdf(
             book.editor = editor
         if publisher and not book.publisher:
             book.publisher = publisher
-        if not book.is_verified and report.status == "ACCEPTED":
-            book.is_verified = True
 
     # 5. Check if this volume number or exact PDF SHA-256 hash already exists
     existing_vol = db.query(BookVolume).filter(
@@ -184,6 +208,8 @@ async def upload_and_process_pdf(
     ).first()
 
     if existing_vol:
+        if created_new_book:
+            db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Volume {volume_number} for book '{book.title_english}' has already been indexed."
@@ -194,31 +220,67 @@ async def upload_and_process_pdf(
     ).first()
 
     if duplicate_hash_vol and getattr(duplicate_hash_vol, "pdf_sha256", None) == report.sha256_hash:
+        if created_new_book:
+            db.rollback()
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
             detail=f"Duplicate PDF detected: File with SHA-256 '{report.sha256_hash}' is already indexed."
         )
 
-    # 6. Upload raw PDF to Google Cloud Storage (or local storage adapter)
-    stored_meta = StorageService.upload_pdf_volume(
-        book_id=book.id,
-        volume_number=volume_number,
-        pdf_bytes=pdf_bytes,
-        original_filename=safe_filename,
-        processing_status="STORED",
-    )
+    # 6. Upload raw PDF to Google Cloud Storage (or local storage adapter in non-production)
+    try:
+        stored_meta = StorageService.upload_pdf_volume(
+            book_id=book.id,
+            volume_number=volume_number,
+            pdf_bytes=pdf_bytes,
+            original_filename=safe_filename,
+            processing_status="PROCESSING",
+        )
+    except RuntimeError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(exc)
+        )
+    except Exception as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Storage upload failed: {exc}"
+        )
 
-    # 7. Create BookVolume record
+    # 7. Create durable BookVolume record in PostgreSQL with full GCS object metadata
     volume = BookVolume(
         id=str(uuid.uuid4()),
         book_id=book.id,
         volume_number=volume_number,
         volume_title=f"Volume {volume_number}",
         total_pages=report.total_pages,
+        gcs_bucket_name=stored_meta.gcs_bucket_name,
+        gcs_object_name=stored_meta.storage_object_path,
         pdf_storage_path=stored_meta.storage_uri,
+        original_filename=stored_meta.original_filename,
+        content_type=stored_meta.content_type,
+        storage_backend=stored_meta.storage_backend,
         file_size_bytes=report.file_size_bytes,
         pdf_sha256=report.sha256_hash,
+        processing_status="PROCESSING",
+        uploaded_at=datetime.now(timezone.utc),
     )
+
+    # Verify the uploaded object exists before committing the database record
+    if not StorageService.verify_stored_object(
+        book_id=book.id,
+        volume_number=volume_number,
+        expected_sha256=report.sha256_hash,
+        volume=volume
+    ):
+        db.rollback()
+        raise HTTPException(
+            status_code=status.HTTP_502_BAD_GATEWAY,
+            detail="Uploaded PDF object failed post-upload existence/checksum verification in storage."
+        )
+
     db.add(volume)
     db.commit()
     db.refresh(volume)
@@ -230,18 +292,35 @@ async def upload_and_process_pdf(
         book_id=book.id,
         volume_id=volume.id,
         pdf_bytes=pdf_bytes,
+        user_id=getattr(current_admin, "id", None)
     )
-    StorageService.update_processing_status(book.id, volume_number, "INDEXED")
+
+    if getattr(job, "status", "completed") == "completed" and getattr(job, "pages_processed", 0) > 0:
+        final_status = "READY" if report.status == "ACCEPTED" else "PARTIALLY_ACCEPTED"
+        if report.status == "ACCEPTED":
+            book.is_verified = True
+    else:
+        final_status = "FAILED"
+        book.is_verified = False
+
+    StorageService.update_processing_status(
+        book.id, volume_number, final_status, db=db, volume=volume
+    )
 
     db.refresh(book)
     db.refresh(volume)
 
+    setattr(book, "processing_status", final_status)
+
     status_message = (
-        f"PDF successfully verified, stored ({stored_meta.storage_backend}), and indexed ({report.status}). "
+        f"PDF successfully verified, stored ({stored_meta.storage_backend}), and indexed "
+        f"(validation={report.status}, status={final_status}). "
         f"{job.pages_processed} pages stored with normalized searchable text and quality tracking."
     )
 
     return PdfUploadResponse(
+        book_id=book.id,
+        processing_status=final_status,
         book=book,
         volume=volume,
         validation_report=report,

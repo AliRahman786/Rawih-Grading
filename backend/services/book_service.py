@@ -25,7 +25,13 @@ class BookService:
         """
         Retrieves all indexed classical Islamic reference works.
         """
-        return db.query(Book).offset(skip).limit(limit).all()
+        return (
+            db.query(Book)
+            .options(joinedload(Book.volumes))
+            .offset(skip)
+            .limit(limit)
+            .all()
+        )
 
     @staticmethod
     def get_by_id(db: Session, book_id: str) -> Optional[Book]:
@@ -44,9 +50,25 @@ class BookService:
         """
         Registers an Islamic reference work in the central library.
         """
-        book_data = book_in.model_dump()
+        import re
+        import uuid
+        book_data = dict(book_in.model_dump())
+        death_yr = book_data.pop("death_year_hijri", None)
+        if book_data.get("author_death_year_hijri") is None and death_yr is not None:
+            book_data["author_death_year_hijri"] = death_yr
+        verified_pdf = book_data.pop("verified_text_pdf", None)
+        if verified_pdf is not None and not book_data.get("is_verified"):
+            book_data["is_verified"] = bool(verified_pdf)
+        book_data.pop("processing_status", None)
+        if not book_data.get("slug"):
+            base_slug = re.sub(r"[^\w\s-]", "", (book_data.get("title_english") or book_data.get("id") or "book").lower()).strip()
+            base_slug = re.sub(r"[-\s]+", "-", base_slug)[:100]
+            book_data["slug"] = base_slug or f"book-{uuid.uuid4().hex[:8]}"
+        if not book_data.get("id"):
+            book_data.pop("id", None)
         book = Book(**book_data)
         db.add(book)
         db.commit()
         db.refresh(book)
         return book
+

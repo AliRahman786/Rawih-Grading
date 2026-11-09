@@ -124,4 +124,73 @@ class RawihViewModelTest {
     viewModel.toggleBookmark("n_malik")
     assertTrue("Narrator should be bookmarked after toggle", viewModel.uiState.value.allNarrators.first().isBookmarked)
   }
+
+  @Test
+  fun testPhysicalDeviceConnectivityAndFirebaseAuthValidation() {
+    // Physical device connecting to Cloud Run production HTTPS endpoint
+    val cloudRunRes = RawihRepository.updateBaseUrl(
+      "https://rawihgrading-api-prod.a.run.app",
+      enforceProductionRules = true
+    )
+    assertTrue("Cloud Run HTTPS URL must be accepted for physical devices", cloudRunRes.isSuccess)
+    assertEquals("https://rawihgrading-api-prod.a.run.app/", ApiClient.getBaseUrl())
+
+    // Physical device connecting to workstation LAN IP during development
+    val lanRes = RawihRepository.updateBaseUrl(
+      "http://192.168.1.100:8000",
+      enforceProductionRules = false
+    )
+    assertTrue("Workstation LAN IP must be accepted in development mode", lanRes.isSuccess)
+    assertEquals("http://192.168.1.100:8000/", ApiClient.getBaseUrl())
+
+    // Release mode must reject private LAN addresses even over HTTPS
+    val lanInRelease = RawihRepository.updateBaseUrl(
+      "https://192.168.1.100:8000",
+      enforceProductionRules = true
+    )
+    assertTrue("Private LAN address must be rejected in release builds", lanInRelease.isFailure)
+
+    val classBInRelease = RawihRepository.updateBaseUrl(
+      "https://172.16.0.10:8000",
+      enforceProductionRules = true
+    )
+    assertTrue("172.16.x.x private LAN address must be rejected in release builds", classBInRelease.isFailure)
+  }
+
+  @Test
+  fun testBookProcessingStatusAndEmptyPdfUploadValidation() {
+    val booksWithStatus = listOf(
+      IslamicBook(
+        id = "tahdhib_al_kamal",
+        titleArabic = "تهذيب الكمال",
+        titleEnglish = "Tahdhib al-Kamal",
+        titleRomanUrdu = "Tahdhib al-Kamal",
+        authorArabic = "المزي",
+        authorEnglish = "Al-Mizzi",
+        deathYearHijri = 742,
+        totalVolumes = 35,
+        verifiedTextPdf = true,
+        descriptionEnglish = "Biographical lexicon.",
+        descriptionArabic = "كتاب في التراجم.",
+        descriptionRomanUrdu = "Kitab fi al-Tarajim.",
+        processingStatus = "READY"
+      )
+    )
+    RawihRepository.resetStateForTesting(books = booksWithStatus)
+    assertEquals("READY", viewModel.uiState.value.books.first().processingStatus)
+
+    // Uploading empty bytes must fail immediately with a visible error message
+    viewModel.uploadPdfVolume(
+      bookId = "tahdhib_al_kamal",
+      volumeNumber = 1,
+      titleArabic = "تهذيب الكمال",
+      titleEnglish = "Tahdhib al-Kamal",
+      authorArabic = "المزي",
+      authorEnglish = "Al-Mizzi",
+      filename = "vol1.pdf",
+      pdfBytes = ByteArray(0)
+    )
+    assertNotNull("Empty PDF upload should populate uploadStatusMessage", viewModel.uiState.value.uploadStatusMessage)
+    assertTrue(viewModel.uiState.value.uploadStatusMessage!!.contains("empty", ignoreCase = true))
+  }
 }
