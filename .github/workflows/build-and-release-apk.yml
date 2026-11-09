@@ -1,0 +1,157 @@
+name: Build & Release Android APK
+
+on:
+  push:
+    branches:
+      - main
+      - master
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag version (e.g., v1.0.0)"
+        required: false
+        default: "v1.0.0"
+
+permissions:
+  contents: write
+
+jobs:
+  build-and-release:
+    name: Build Signed APK & Publish GitHub Release
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+
+      - name: Set up Android SDK (API 36)
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK Platform 36.1 & Build Tools
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platforms;android-36.1" "platforms;android-36" "build-tools;36.0.0"
+
+      - name: Set up Gradle 9.3.1
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
+
+      - name: Prepare Environment & Keystores
+        env:
+          RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
+          SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
+          SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          # Ensure .env exists for Secrets Gradle Plugin
+          if [ ! -f .env ]; then
+            cp .env.example .env
+          fi
+
+          # Restore debug.keystore from debug.keystore.base64 if needed
+          if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v \
+              -keystore debug.keystore \
+              -storepass android \
+              -alias androiddebugkey \
+              -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+          # Prepare release keystore (uses repository secret if configured, or generates a self-signed release key)
+          if [ -n "$RELEASE_KEYSTORE_BASE64" ]; then
+            echo "$RELEASE_KEYSTORE_BASE64" | base64 -d > my-upload-key.jks
+            echo "STORE_PASSWORD=${SECRET_STORE_PASSWORD}" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=${SECRET_KEY_PASSWORD}" >> $GITHUB_ENV
+          else
+            DEFAULT_PASS="rawihgrading_release_2026"
+            keytool -genkeypair -v \
+              -keystore my-upload-key.jks \
+              -storepass "$DEFAULT_PASS" \
+              -alias upload \
+              -keypass "$DEFAULT_PASS" \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=RawihGrading Research,OU=Hadith Studies,O=RawihGrading,C=US"
+            echo "STORE_PASSWORD=${DEFAULT_PASS}" >> $GITHUB_ENV
+            echo "KEY_PASSWORD=${DEFAULT_PASS}" >> $GITHUB_ENV
+          fi
+          echo "KEYSTORE_PATH=${GITHUB_WORKSPACE}/my-upload-key.jks" >> $GITHUB_ENV
+
+      - name: Run Backend Verification Tests
+        run: |
+          python3 -m unittest discover -s backend/tests -p "test_*.py"
+
+      - name: Build Debug & Signed Release APKs
+        run: |
+          gradle assembleDebug assembleRelease --no-daemon
+
+      - name: Prepare Release Assets & SHA-256 Checksums
+        id: prepare_assets
+        run: |
+          mkdir -p release-assets
+
+          # Copy and rename Release APK
+          RELEASE_APK=$(find app/build/outputs/apk/release -name "*.apk" | head -n 1)
+          cp "$RELEASE_APK" release-assets/RawihGrading-release.apk
+
+          # Copy and rename Debug APK
+          DEBUG_APK=$(find app/build/outputs/apk/debug -name "*.apk" | head -n 1)
+          cp "$DEBUG_APK" release-assets/RawihGrading-debug.apk
+
+          # Generate SHA-256 checksums for academic verification
+          cd release-assets
+          sha256sum RawihGrading-release.apk RawihGrading-debug.apk > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+
+          # Determine release tag
+          if [[ "${GITHUB_REF}" == refs/tags/* ]]; then
+            TAG_NAME="${GITHUB_REF#refs/tags/}"
+          elif [ -n "${{ github.event.inputs.release_tag }}" ]; then
+            TAG_NAME="${{ github.event.inputs.release_tag }}"
+          else
+            TAG_NAME="v1.0.${GITHUB_RUN_NUMBER}"
+          fi
+          echo "tag_name=${TAG_NAME}" >> $GITHUB_OUTPUT
+
+      - name: Upload APK Build Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: RawihGrading-APKs-${{ steps.prepare_assets.outputs.tag_name }}
+          path: |
+            release-assets/RawihGrading-release.apk
+            release-assets/RawihGrading-debug.apk
+            release-assets/SHA256SUMS.txt
+          retention-days: 90
+
+      - name: Create GitHub Release & Attach APKs
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.prepare_assets.outputs.tag_name }}
+          name: "RawihGrading ${{ steps.prepare_assets.outputs.tag_name }}"
+          draft: false
+          prerelease: false
+          generate_release_notes: true
+          body: |
+            ## RawihGrading Android Release (${{ steps.prepare_assets.outputs.tag_name }})
+
+            Classical *Asma-ur-Rijal* & *Jarh wa Ta'dil* Academic Research Platform.
+
+            ### Included Downloads
+            - **`RawihGrading-release.apk`**: Signed production release APK ready for installation on Android 7.0+ (API 24+) phones and tablets.
+            - **`RawihGrading-debug.apk`**: Debug build with local emulator cleartext support enabled.
+            - **`SHA256SUMS.txt`**: SHA-256 cryptographic checksums for APK verification.
+          files: |
+            release-assets/RawihGrading-release.apk
+            release-assets/RawihGrading-debug.apk
+            release-assets/SHA256SUMS.txt
