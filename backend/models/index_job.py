@@ -1,0 +1,35 @@
+import uuid
+from sqlalchemy import Column, String, Integer, Text, ForeignKey
+from sqlalchemy.orm import relationship
+from backend.models.base import TimeStampedModel
+
+
+class IndexJob(TimeStampedModel):
+    """
+    10. index_jobs:
+    Tracks background indexing pipelines executing PyMuPDF page-by-page extraction,
+    OCR rejection (verifying text-layer validity), narrator entity recognition, and citation cross-referencing.
+    """
+    __tablename__ = "index_jobs"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    book_id = Column(String(36), ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
+    volume_id = Column(String(36), ForeignKey("book_volumes.id", ondelete="CASCADE"), nullable=True, index=True)
+    initiated_by_user_id = Column(String(36), ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+
+    status = Column(String(32), default="pending", nullable=False, index=True)  # pending, processing, completed, failed
+    retry_count = Column(Integer, default=0, nullable=False)
+    total_pages_detected = Column(Integer, default=0, nullable=False)
+    pages_processed = Column(Integer, default=0, nullable=False)
+    statements_extracted = Column(Integer, default=0, nullable=False)
+    overall_quality_score = Column(Integer, default=0, nullable=False)  # 0-100 percentage
+    error_log = Column(Text, nullable=True)
+    processing_log = Column(Text, nullable=True)
+
+    # Relationships
+    book = relationship("Book", back_populates="index_jobs")
+    volume = relationship("BookVolume")
+    initiated_by_user = relationship("User", back_populates="index_jobs")
+
+    def __repr__(self) -> str:
+        return f"<IndexJob id={self.id} book_id={self.book_id} status={self.status} progress={self.pages_processed}/{self.total_pages_detected}>"

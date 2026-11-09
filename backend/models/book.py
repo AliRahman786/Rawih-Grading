@@ -1,0 +1,101 @@
+import uuid
+from sqlalchemy import Column, String, Integer, Boolean, Text, ForeignKey, UniqueConstraint
+from sqlalchemy.orm import relationship
+from backend.models.base import TimeStampedModel
+
+
+class Book(TimeStampedModel):
+    """
+    2. books:
+    Primary registry for Islamic reference books (e.g., Tahdhib al-Kamal, Tahdhib al-Tahdhib, Al-Jarh wa al-Ta'dil).
+    Stores metadata regarding authorship, Hijri death date, total volumes, and indexing verification status.
+    """
+    __tablename__ = "books"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    slug = Column(String(128), unique=True, index=True, nullable=False)
+    title_arabic = Column(String(255), nullable=False, index=True)
+    title_english = Column(String(255), nullable=False, index=True)
+    author_arabic = Column(String(255), nullable=False, index=True)
+    author_english = Column(String(255), nullable=False, index=True)
+    author_death_year_hijri = Column(Integer, nullable=True, index=True)
+    edition = Column(String(128), nullable=True)
+    publisher = Column(String(255), nullable=True)
+    editor = Column(String(255), nullable=True)  # Muhaqqiq / Editor
+    publication_year = Column(Integer, nullable=True)  # Publication year (Gregorian or Hijri)
+    copyright_info = Column(String(255), nullable=True)  # Public domain / academic reference notice
+    total_volumes = Column(Integer, default=1, nullable=False)
+    is_verified = Column(Boolean, default=False, nullable=False)  # Verified text extraction
+    description = Column(Text, nullable=True)
+
+    # Relationships
+    volumes = relationship("BookVolume", back_populates="book", cascade="all, delete-orphan", order_by="BookVolume.volume_number")
+    pages = relationship("BookPage", back_populates="book", cascade="all, delete-orphan")
+    citations = relationship("Citation", back_populates="book")
+    index_jobs = relationship("IndexJob", back_populates="book")
+
+    def __repr__(self) -> str:
+        return f"<Book id={self.id} title={self.title_english} volumes={self.total_volumes}>"
+
+
+class BookVolume(TimeStampedModel):
+    """
+    3. book_volumes:
+    Represents an individual physical or digital volume of a multi-volume work.
+    Tracks total page counts and the storage path of the text-based PDF file in cloud storage.
+    """
+    __tablename__ = "book_volumes"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    book_id = Column(String(36), ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
+    volume_number = Column(Integer, nullable=False)
+    volume_title = Column(String(255), nullable=True)
+    total_pages = Column(Integer, default=0, nullable=False)
+    pdf_storage_path = Column(String(512), nullable=True)  # Cloud storage URI (e.g., gs://rawih-books/...)
+    file_size_bytes = Column(Integer, nullable=True)
+    pdf_sha256 = Column(String(64), nullable=True, index=True)
+
+    __table_args__ = (
+        UniqueConstraint("book_id", "volume_number", name="uq_book_volume_number"),
+    )
+
+    # Relationships
+    book = relationship("Book", back_populates="volumes")
+    pages = relationship("BookPage", back_populates="volume", cascade="all, delete-orphan", order_by="BookPage.pdf_page_number")
+    citations = relationship("Citation", back_populates="volume")
+
+    def __repr__(self) -> str:
+        return f"<BookVolume id={self.id} book_id={self.book_id} vol={self.volume_number}>"
+
+
+class BookPage(TimeStampedModel):
+    """
+    4. book_pages:
+    Stores extracted Arabic text on a page-by-page basis directly derived from PyMuPDF.
+    Preserves exact correlation between physical PDF page number and printed manuscript page number.
+    Rejects image-only pages and strictly records character count and text layer validity.
+    """
+    __tablename__ = "book_pages"
+
+    id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
+    book_id = Column(String(36), ForeignKey("books.id", ondelete="CASCADE"), nullable=False, index=True)
+    volume_id = Column(String(36), ForeignKey("book_volumes.id", ondelete="CASCADE"), nullable=False, index=True)
+    pdf_page_number = Column(Integer, nullable=False, index=True)  # 1-based index in the PDF file
+    printed_page_number = Column(Integer, nullable=True, index=True)  # Printed page header on physical book
+    page_text_arabic = Column(Text, nullable=False)  # Clean extracted Arabic text layer
+    searchable_text = Column(Text, nullable=True)  # Normalized Arabic text (tashkeel/harakat stripped, normalized alef/ya)
+    character_count = Column(Integer, default=0, nullable=False)
+    quality_score = Column(Integer, default=100, nullable=False)  # Quality score percentage (0-100)
+    is_text_layer_valid = Column(Boolean, default=True, nullable=False)  # False if scanned image / blank
+
+    __table_args__ = (
+        UniqueConstraint("volume_id", "pdf_page_number", name="uq_volume_pdf_page"),
+    )
+
+    # Relationships
+    book = relationship("Book", back_populates="pages")
+    volume = relationship("BookVolume", back_populates="pages")
+    citations = relationship("Citation", back_populates="page")
+
+    def __repr__(self) -> str:
+        return f"<BookPage id={self.id} volume_id={self.volume_id} pdf_pg={self.pdf_page_number} printed_pg={self.printed_page_number}>"

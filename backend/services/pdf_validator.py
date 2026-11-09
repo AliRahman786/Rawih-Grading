@@ -1,0 +1,399 @@
+import hashlib
+import logging
+import re
+from typing import List, Optional, Tuple
+from backend.schemas.pdf_upload import PageValidationResult, PdfValidationReport
+
+logger = logging.getLogger("rawihgrading.pdf_validator")
+
+# Unicode block definitions for Arabic script
+# Standard Arabic: \u0600-\u06FF, Arabic Supplement: \u0750-\u077F,
+# Arabic Extended-A: \u08A0-\u08FF, Arabic Presentation Forms-A: \uFB50-\uFDFF,
+# Arabic Presentation Forms-B: \uFE70-\uFEFF
+ARABIC_REGEX = re.compile(
+    r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]"
+)
+
+# Common printed page header/footer pattern in classical Islamic editions
+# e.g. "الجزء الأول - ص: ١٢٣" or "صفحة 45" or standalone number at top/bottom line
+PRINTED_PAGE_REGEX = re.compile(
+    r"(?:ص(?:فحة)?\s*[:\.]?\s*([0-9\u0660-\u0669]+))|(?:^\s*([0-9\u0660-\u0669]+)\s*$)",
+    re.MULTILINE
+)
+
+# Arabic Indic digits mapping to ASCII digits
+ARABIC_INDIC_DIGITS = {
+    '٠': '0', '١': '1', '٢': '2', '٣': '3', '٤': '4',
+    '٥': '5', '٦': '6', '٧': '7', '٨': '8', '٩': '9'
+}
+
+# Maximum allowed PDF size (100 MB)
+MAX_PDF_SIZE_BYTES = 100 * 1024 * 1024
+
+# Minimal file size (100 bytes)
+MIN_PDF_SIZE_BYTES = 100
+
+
+def parse_arabic_indic_number(num_str: str) -> Optional[int]:
+    """
+    Converts a number string that may contain Eastern Arabic numerals (٠-٩) or Western digits to an integer.
+    """
+    converted = ""
+    for char in num_str:
+        if char in ARABIC_INDIC_DIGITS:
+            converted += ARABIC_INDIC_DIGITS[char]
+        elif char.isdigit():
+            converted += char
+    return int(converted) if converted else None
+
+
+def detect_printed_page_number(page_text: str) -> Optional[int]:
+    """
+    Attempts to identify the printed page number from header/footer lines.
+    Returns None if not detected or ambiguous.
+    """
+    if not page_text:
+        return None
+
+    lines = [line.strip() for line in page_text.splitlines() if line.strip()]
+    if not lines:
+        return None
+
+    # Check first 3 lines (header) and last 3 lines (footer)
+    candidate_lines = lines[:3] + lines[-3:]
+    for line in candidate_lines:
+        match = PRINTED_PAGE_REGEX.search(line)
+        if match:
+            raw_num = match.group(1) or match.group(2)
+            if raw_num:
+                parsed = parse_arabic_indic_number(raw_num)
+                if parsed and 1 <= parsed <= 5000:
+                    return parsed
+    return None
+
+
+class PdfValidationService:
+    """
+    Validation and quality assessment engine for Arabic classical Islamic texts.
+    Enforces strict checks:
+    - PDF format and size validation.
+    - Page-by-page text extraction.
+    - Detection of image-only pages vs text layer.
+    - Detection of encoding artifacts / mojibake.
+    - Calculation of Arabic character density and quality scores.
+    - Preservation of physical PDF page numbers and printed page detection.
+    """
+
+    @classmethod
+    def validate_and_extract(
+        cls,
+        pdf_bytes: bytes,
+        filename: str = "uploaded_book.pdf"
+    ) -> Tuple[PdfValidationReport, List[Tuple[int, Optional[int], str, int, bool]]]:
+        """
+        Validates the PDF bytes and extracts text page by page.
+        Returns:
+            Tuple of:
+            1. PdfValidationReport (detailed report with ACCEPTED/PARTIALLY_ACCEPTED/REJECTED)
+            2. List of extracted page tuples: (pdf_page_num, printed_page_num, text, char_count, is_valid)
+        """
+        rejection_reasons: List[str] = []
+        warning_messages: List[str] = []
+        sha256_hash = hashlib.sha256(pdf_bytes).hexdigest()
+        file_size = len(pdf_bytes)
+
+        # 1. Check PDF magic bytes (%PDF-)
+        if not pdf_bytes.startswith(b"%PDF-"):
+            rejection_reasons.append("Invalid file header: Not a valid PDF document (missing %PDF- header).")
+            return cls._build_rejected_report(
+                sha256_hash, file_size, rejection_reasons, warning_messages
+            ), []
+
+        # 2. Check file size
+        if file_size < MIN_PDF_SIZE_BYTES:
+            rejection_reasons.append(f"File is too small ({file_size} bytes). Minimum size is {MIN_PDF_SIZE_BYTES} bytes.")
+            return cls._build_rejected_report(
+                sha256_hash, file_size, rejection_reasons, warning_messages
+            ), []
+
+        if file_size > MAX_PDF_SIZE_BYTES:
+            rejection_reasons.append(
+                f"File size exceeds maximum limit of {MAX_PDF_SIZE_BYTES // (1024 * 1024)}MB."
+            )
+            return cls._build_rejected_report(
+                sha256_hash, file_size, rejection_reasons, warning_messages
+            ), []
+
+        # 3. Read pages using PyMuPDF (fitz) or fallback standard extractor
+        raw_pages_text: List[str] = []
+        try:
+            import fitz  # PyMuPDF
+            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            if doc.is_encrypted:
+                try:
+                    # Attempt empty password decrypt
+                    doc.authenticate("")
+                except Exception:
+                    pass
+            if doc.is_encrypted:
+                rejection_reasons.append("PDF is password protected and cannot be indexed.")
+                return cls._build_rejected_report(
+                    sha256_hash, file_size, rejection_reasons, warning_messages
+                ), []
+
+            for page_index in range(len(doc)):
+                page = doc.load_page(page_index)
+                text = page.get_text("text") or ""
+                raw_pages_text.append(text)
+            doc.close()
+
+        except ImportError:
+            # Fallback text extractor if fitz is not installed in the execution container
+            logger.warning("PyMuPDF (fitz) not available in container. Using native PDF text-layer parser fallback.")
+            raw_pages_text, parser_err = cls._native_pdf_text_extract(pdf_bytes)
+            if parser_err:
+                rejection_reasons.append(parser_err)
+                return cls._build_rejected_report(
+                    sha256_hash, file_size, rejection_reasons, warning_messages
+                ), []
+        except Exception as e:
+            logger.error(f"Failed to open or parse PDF: {str(e)}")
+            rejection_reasons.append(f"PDF structure is corrupt or unreadable: {str(e)}")
+            return cls._build_rejected_report(
+                sha256_hash, file_size, rejection_reasons, warning_messages
+            ), []
+
+        total_pages = len(raw_pages_text)
+        if total_pages == 0:
+            rejection_reasons.append("PDF contains zero pages.")
+            return cls._build_rejected_report(
+                sha256_hash, file_size, rejection_reasons, warning_messages
+            ), []
+
+        # 4. Analyze each page
+        page_details: List[PageValidationResult] = []
+        extracted_pages_data: List[Tuple[int, Optional[int], str, int, bool]] = []
+
+        total_chars = 0
+        total_arabic_chars = 0
+        pages_with_usable_text = 0
+        pages_empty = 0
+        pages_with_encoding_issues = 0
+
+        for idx, text in enumerate(raw_pages_text):
+            pdf_page_num = idx + 1
+            cleaned_text = text.strip()
+            char_count = len(cleaned_text)
+            arabic_matches = ARABIC_REGEX.findall(cleaned_text)
+            arabic_char_count = len(arabic_matches)
+
+            is_empty = (char_count == 0)
+            arabic_ratio = (arabic_char_count / char_count) if char_count > 0 else 0.0
+
+            # Detect suspicious encoding
+            has_replacement_char = '\ufffd' in cleaned_text
+            has_null_bytes = '\x00' in cleaned_text
+            # High proportion of unprintable/control characters
+            non_printable_count = sum(1 for c in cleaned_text if ord(c) < 32 and c not in '\n\r\t')
+            has_mojibake = (char_count > 10 and non_printable_count / char_count > 0.05)
+            has_suspicious_encoding = has_replacement_char or has_null_bytes or has_mojibake
+
+            issues: List[str] = []
+            if is_empty:
+                issues.append("Page is completely empty (possible scanned image or blank page).")
+                pages_empty += 1
+            elif char_count < 30:
+                issues.append("Page contains very little text (< 30 characters).")
+
+            if has_suspicious_encoding:
+                issues.append("Suspicious encoding / unreadable characters detected.")
+                pages_with_encoding_issues += 1
+
+            if char_count > 0 and arabic_ratio < 0.30:
+                issues.append(f"Low Arabic density: only {arabic_ratio * 100:.1f}% characters are Arabic script.")
+
+            # Calculate page quality score (0.0 to 1.0)
+            if is_empty:
+                quality_score = 0.0
+            else:
+                base_score = min(char_count / 200.0, 1.0) * 0.4
+                arabic_weight = arabic_ratio * 0.4
+                encoding_penalty = 0.2 if has_suspicious_encoding else 0.0
+                quality_score = max(0.0, min(1.0, base_score + arabic_weight + 0.2 - encoding_penalty))
+
+            # Printed page detection
+            detected_printed_page = detect_printed_page_number(cleaned_text)
+
+            is_usable = (not is_empty) and (arabic_char_count >= 15 or arabic_ratio >= 0.25)
+            if is_usable:
+                pages_with_usable_text += 1
+
+            sample_text = cleaned_text[:120].replace("\n", " ") if cleaned_text else "[EMPTY PAGE]"
+
+            page_result = PageValidationResult(
+                pdf_page_number=pdf_page_num,
+                printed_page_number=detected_printed_page,
+                character_count=char_count,
+                arabic_character_count=arabic_char_count,
+                arabic_ratio=round(arabic_ratio, 3),
+                is_empty=is_empty,
+                has_suspicious_encoding=has_suspicious_encoding,
+                quality_score=round(quality_score, 3),
+                sample_text=sample_text,
+                issues=issues
+            )
+            page_details.append(page_result)
+
+            extracted_pages_data.append((
+                pdf_page_num,
+                detected_printed_page,
+                cleaned_text,
+                char_count,
+                is_usable
+            ))
+
+            total_chars += char_count
+            total_arabic_chars += arabic_char_count
+
+        overall_arabic_ratio = (total_arabic_chars / total_chars) if total_chars > 0 else 0.0
+        usable_page_ratio = (pages_with_usable_text / total_pages) if total_pages > 0 else 0.0
+        avg_quality_score = sum(p.quality_score for p in page_details) / total_pages if total_pages > 0 else 0.0
+
+        # 5. Determine status: ACCEPTED, PARTIALLY_ACCEPTED, REJECTED
+        if total_chars == 0:
+            status = "REJECTED"
+            rejection_reasons.append(
+                "Image-only or empty PDF: No extractable text was found on any page. RawihGrading requires text-based Arabic PDFs."
+            )
+        elif overall_arabic_ratio < 0.20 and total_arabic_chars < 50:
+            status = "REJECTED"
+            rejection_reasons.append(
+                f"Insufficient Arabic content: Only {overall_arabic_ratio * 100:.1f}% of characters belong to Arabic script. Only text-based Arabic Islamic books are accepted."
+            )
+        elif pages_with_usable_text == 0:
+            status = "REJECTED"
+            rejection_reasons.append(
+                "No usable Arabic text pages found: Extracted pages lacked sufficient Arabic content."
+            )
+        elif usable_page_ratio >= 0.85 and avg_quality_score >= 0.60:
+            status = "ACCEPTED"
+            if pages_empty > 0:
+                warning_messages.append(f"{pages_empty} page(s) were empty or contained only blank whitespace.")
+            if pages_with_encoding_issues > 0:
+                warning_messages.append(f"{pages_with_encoding_issues} page(s) contain potential encoding artifacts.")
+        elif usable_page_ratio >= 0.40:
+            status = "PARTIALLY_ACCEPTED"
+            warning_messages.append(
+                f"Partially accepted: {pages_with_usable_text} of {total_pages} pages ({usable_page_ratio * 100:.1f}%) contain usable Arabic text. "
+                f"{pages_empty} pages are empty and {pages_with_encoding_issues} pages exhibit encoding flaws."
+            )
+        else:
+            status = "REJECTED"
+            rejection_reasons.append(
+                f"Low extraction quality: Less than 40% of pages ({usable_page_ratio * 100:.1f}%) contain usable Arabic text."
+            )
+
+        report = PdfValidationReport(
+            status=status,
+            total_pages=total_pages,
+            pages_with_usable_text=pages_with_usable_text,
+            pages_empty=pages_empty,
+            pages_with_encoding_issues=pages_with_encoding_issues,
+            overall_quality_score=round(avg_quality_score, 3),
+            overall_arabic_ratio=round(overall_arabic_ratio, 3),
+            total_characters_extracted=total_chars,
+            total_arabic_characters=total_arabic_chars,
+            file_size_bytes=file_size,
+            sha256_hash=sha256_hash,
+            rejection_reasons=rejection_reasons,
+            warning_messages=warning_messages,
+            page_details=page_details
+        )
+
+        return report, extracted_pages_data
+
+    @classmethod
+    def _build_rejected_report(
+        cls,
+        sha256_hash: str,
+        file_size: int,
+        rejection_reasons: List[str],
+        warning_messages: List[str]
+    ) -> PdfValidationReport:
+        return PdfValidationReport(
+            status="REJECTED",
+            total_pages=0,
+            pages_with_usable_text=0,
+            pages_empty=0,
+            pages_with_encoding_issues=0,
+            overall_quality_score=0.0,
+            overall_arabic_ratio=0.0,
+            total_characters_extracted=0,
+            total_arabic_characters=0,
+            file_size_bytes=file_size,
+            sha256_hash=sha256_hash,
+            rejection_reasons=rejection_reasons,
+            warning_messages=warning_messages,
+            page_details=[]
+        )
+
+    @classmethod
+    def _native_pdf_text_extract(cls, pdf_bytes: bytes) -> Tuple[List[str], Optional[str]]:
+        """
+        Lightweight native PDF text stream parser used when PyMuPDF is not installed in the container.
+        Extracts content streams and Tj / TJ operators from text-based PDFs.
+        """
+        import zlib
+
+        # Check for /Page objects
+        page_matches = list(re.finditer(rb"/Type\s*/Page\b", pdf_bytes))
+        if not page_matches:
+            # Check for Pages dictionary
+            if b"/Pages" not in pdf_bytes:
+                return [], "Not a recognized PDF structure or damaged document."
+
+        # Find all content streams
+        stream_regex = re.compile(rb"stream[\r\n]*(.*?)(?:[\r\n]*endstream)", re.DOTALL)
+        streams = stream_regex.findall(pdf_bytes)
+
+        pages: List[str] = []
+        for s in streams:
+            decompressed = None
+            try:
+                decompressed = zlib.decompress(s)
+            except Exception:
+                decompressed = s
+
+            # Extract string literals in ( ... ) Tj or [ ... ] TJ
+            page_text_pieces: List[str] = []
+            bt_blocks = re.findall(rb"BT\s*(.*?)\s*ET", decompressed, re.DOTALL)
+            for block in bt_blocks:
+                # Find (string) Tj - using DOTALL so newlines inside string literals are preserved
+                tj_matches = re.findall(rb"\((.*?)\)\s*Tj", block, re.DOTALL)
+                for tj in tj_matches:
+                    try:
+                        page_text_pieces.append(tj.decode('utf-8', errors='ignore'))
+                    except Exception:
+                        pass
+                # Find [(string) ... (string)] TJ
+                tj_array_matches = re.findall(rb"\[(.*?)\]\s*TJ", block, re.DOTALL)
+                for array_content in tj_array_matches:
+                    inner_matches = re.findall(rb"\((.*?)\)", array_content, re.DOTALL)
+                    for inner in inner_matches:
+                        try:
+                            page_text_pieces.append(inner.decode('utf-8', errors='ignore'))
+                        except Exception:
+                            pass
+
+            if page_text_pieces:
+                pages.append("\n".join(page_text_pieces))
+            elif b"BT" in decompressed:
+                pages.append("")
+            # If not a text stream (e.g. image or graphic stream only) and no other pages, record empty page
+            elif len(streams) == 1 or not pages:
+                pages.append("")
+
+        if not pages:
+            pages = [""]
+
+        return pages, None

@@ -1,0 +1,6 @@
+{
+  "name": "RawihGrading",
+  "description": "Islamic Hadith narrator research and Jarh wa Ta'dil platform.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,164 @@
+package com.example.model
+
+enum class ThemeMode {
+  SYSTEM,
+  LIGHT,
+  DARK
+}
+
+enum class Language(val code: String, val displayName: String, val isRtl: Boolean) {
+  ENGLISH("en", "English", false),
+  ARABIC("ar", "العربية", true),
+  ROMAN_URDU("ur_roman", "Roman Urdu", false)
+}
+
+enum class NavDestination(val route: String) {
+  HOME("home"),
+  SEARCH("search"),
+  LIBRARY("library"),
+  BOOKMARKS("bookmarks"),
+  HISTORY("history"),
+  SETTINGS("settings"),
+  PROFILE("profile"),
+  METHODOLOGY("methodology")
+}
+
+enum class EvaluationType {
+  PRAISE,       // Ta'dil (تعديل)
+  CRITICISM,    // Jarh (جرح)
+  NEUTRAL       // Tawqif / Bayan (توقف وبيان)
+}
+
+enum class SourceVerificationStatus {
+  VERIFIED_SOURCE,
+  UNVERIFIED_SOURCE,
+  NEEDS_REVIEW
+}
+
+data class Evaluation(
+  val id: String,
+  val scholarNameArabic: String,
+  val scholarNameEnglish: String,
+  val type: EvaluationType,
+  val statementArabic: String,
+  val statementEnglish: String,
+  val statementRomanUrdu: String,
+  val bookTitleArabic: String,
+  val bookTitleEnglish: String,
+  val volume: Int,
+  val page: Int,
+  val verificationStatus: SourceVerificationStatus = SourceVerificationStatus.VERIFIED_SOURCE
+)
+
+data class Narrator(
+  val id: String,
+  val nameArabic: String,
+  val nameEnglish: String,
+  val canonicalName: String = nameEnglish,
+  val kunya: String,
+  val nasab: String = "",
+  val alternativeNames: List<String> = emptyList(),
+  val verifiedTeachers: List<String> = emptyList(),
+  val verifiedStudents: List<String> = emptyList(),
+  val generation: String, // Tabi'i, Tabi' al-Tabi'in, Sahabi, etc.
+  val generationArabic: String,
+  val overallGradeArabic: String,
+  val overallGradeEnglish: String,
+  val overallGradeRomanUrdu: String,
+  val deathYearHijri: Int?,
+  val biographyEnglish: String,
+  val biographyArabic: String,
+  val biographyRomanUrdu: String,
+  val evaluations: List<Evaluation>,
+  val isBookmarked: Boolean = false
+)
+
+data class IslamicBook(
+  val id: String,
+  val titleArabic: String,
+  val titleEnglish: String,
+  val titleRomanUrdu: String,
+  val authorArabic: String,
+  val authorEnglish: String,
+  val deathYearHijri: Int,
+  val totalVolumes: Int,
+  val verifiedTextPdf: Boolean,
+  val descriptionEnglish: String,
+  val descriptionArabic: String,
+  val descriptionRomanUrdu: String
+)
+
+data class MethodologyTier(
+  val rank: Int,
+  val termArabic: String,
+  val termEnglish: String,
+  val termRomanUrdu: String,
+  val rulingArabic: String,
+  val rulingEnglish: String,
+  val rulingRomanUrdu: String,
+  val exampleScholars: String
+)
+
+// Search History record with query term and timestamp
+data class SearchHistoryItem(
+  val id: String,
+  val query: String,
+  val timestamp: String,
+  val resultCount: Int
+)
+
+data class UserProfile(
+  val email: String? = null,
+  val name: String,
+  val titleRole: String,
+  val institution: String,
+  val memberSinceHijri: String,
+  val narratorsStudiedCount: Int,
+  val bookmarksCount: Int,
+  val notesCount: Int,
+  val isPreviewSession: Boolean = false,
+  val isLoggedIn: Boolean = false
+)
+
+data class LibraryStats(
+  val canonicalBooksCount: Int,
+  val totalVolumesCount: Int,
+  val indexedPagesCount: Int,
+  val verifiedCitationsCount: Int
+)
+
+data class GeminiConfig(
+  val apiKey: String = "",
+  val maskedKey: String? = null,
+  val isConnected: Boolean = false,
+  val isVerified: Boolean = false,
+  val selectedModel: String = "gemini-2.5-flash",
+  val supportedModels: List<String> = listOf("gemini-2.5-flash", "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash"),
+  val verificationStatus: String = "NOT_CONFIGURED",
+  val verificationMessage: String = "No API key configured. Bring your own key from Google AI Studio.",
+  val totalRequests: Int = 0,
+  val estimatedTokens: Int = 0,
+  val isVerifying: Boolean = false
+)
+
+data class AiFeatureResult(
+  val title: String,
+  val originalArabicQuote: String,
+  val aiContent: String,
+  val targetLanguage: String = "English",
+  val modelUsed: String = "gemini-2.5-flash",
+  val disclaimer: String = "Critical Research Rule: AI-generated explanation based solely on retrieved source passage. Gemini cannot invent narrator gradings or citations."
+)
+
+data class PdfPageViewerData(
+  val bookId: String,
+  val bookTitleArabic: String,
+  val bookTitleEnglish: String,
+  val volumeNumber: Int,
+  val pdfPageNumber: Int,
+  val printedPageNumber: Int?,
+  val pageTextArabic: String,
+  val pdfPageUrl: String
+)
+
+
