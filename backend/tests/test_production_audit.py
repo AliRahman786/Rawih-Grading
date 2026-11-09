@@ -5,14 +5,16 @@ sys.path.insert(0, os.path.abspath("."))
 
 from backend.api.fastapi_compat import HTTPException
 from backend.api.rate_limiter import SlidingWindowRateLimiter
-from backend.api.v1.endpoints.auth import _hash_pw, get_current_user, login, require_admin
-from backend.schemas.user import UserLoginRequest, UserProfileResponse
+from backend.api.v1.endpoints.auth import _hash_pw, _verify_pw, get_current_user, require_admin
+from backend.api.v1.endpoints.health import get_health, get_readiness
+from backend.schemas.user import UserProfileResponse
 from backend.services.arabic_normalizer import ArabicTextNormalizer
 from backend.services.citation_verifier import CitationVerificationService
 from backend.services.gemini_service import GeminiIntegrationService
 from backend.services.pdf_validator import PdfValidationService
 from backend.services.search_engine import NarratorSearchEngine
 from backend.services.statement_extractor import ScholarlyStatementExtractionService
+from backend.services.storage_service import StorageService
 from backend.tests.sample_pdf_factory import create_minimal_pdf_bytes as build_synthetic_pdf
 
 
@@ -76,8 +78,9 @@ class AuditMockSession:
 
 class TestProductionReadinessAudit(unittest.TestCase):
     """
-    Production-Readiness Audit Test Suite covering all 8 mandatory test scenarios
-    plus security, RBAC, and rate limiting.
+    Production-Readiness Audit Test Suite covering all mandatory test scenarios
+    plus authentication, RBAC, Gemini BYOK encryption & user isolation, storage,
+    and Cloud Run readiness probes.
     """
 
     def setUp(self):
@@ -121,13 +124,31 @@ class TestProductionReadinessAudit(unittest.TestCase):
         self.assertGreaterEqual(len(res.results), 1)
         self.assertEqual(res.results[0].narrator.id, "n_zuhri")
 
-    def test_2_search_and_translation_with_gemini_byok(self):
+    def test_2_search_and_translation_with_gemini_byok_isolation_and_encryption(self):
         """
-        2. Search with Gemini:
-        Verifies BYOK key connection, verification, and strict passage-grounded translation.
+        2. Search with Gemini BYOK:
+        Verifies BYOK key encryption at rest, prohibition of shared 'default' session,
+        strict per-user isolation, and passage-grounded translation.
         """
-        session_id = "audit_user_byok"
-        GeminiIntegrationService.connect("AIzaSyAuditValidKey1234567890", model_name="gemini-2.5-flash", session_id=session_id)
+        # Shared 'default' session must be rejected
+        with self.assertRaises(ValueError):
+            GeminiIntegrationService.connect("AIzaSyDefaultForbidden", session_id="default")
+
+        session_a = "user_researcher_a"
+        session_b = "user_researcher_b"
+        raw_key = "AIzaSyAuditValidKey1234567890"
+        GeminiIntegrationService.connect(raw_key, model_name="gemini-2.5-flash", session_id=session_a)
+
+        # Verify key is encrypted in memory (never stored in raw plaintext)
+        sess_obj = GeminiIntegrationService.get_session(session_a)
+        self.assertIsNotNone(sess_obj._encrypted_api_key)
+        self.assertNotIn(raw_key, sess_obj._encrypted_api_key)
+        self.assertEqual(sess_obj.api_key, raw_key)
+
+        # Verify User B has zero access to User A's key
+        status_b = GeminiIntegrationService.get_status(session_id=session_b)
+        self.assertFalse(status_b.is_connected)
+        self.assertIsNone(status_b.masked_key)
 
         from backend.schemas.gemini import GeminiVerifyResponse
         def mock_caller(op, key, model, **kwargs):
@@ -138,13 +159,13 @@ class TestProductionReadinessAudit(unittest.TestCase):
             return None
 
         GeminiIntegrationService._mock_transport = mock_caller
-        verify_res = GeminiIntegrationService.verify_connection(session_id=session_id)
+        verify_res = GeminiIntegrationService.verify_connection(session_id=session_a)
         self.assertTrue(verify_res.success)
         self.assertEqual(verify_res.status, "VERIFIED")
 
         trans_res = GeminiIntegrationService.translate_to_english(
             arabic_text="قال يحيى بن معين: ثقة ثبت حجة.",
-            session_id=session_id
+            session_id=session_a
         )
         self.assertEqual(trans_res.original_arabic, "قال يحيى بن معين: ثقة ثبت حجة.")
         self.assertTrue(len(trans_res.translated_text) > 0)
@@ -164,10 +185,11 @@ class TestProductionReadinessAudit(unittest.TestCase):
         img_report, _ = PdfValidationService.validate_and_extract(image_only_pdf, "scanned.pdf")
         self.assertEqual(img_report.status, "REJECTED")
 
-    def test_4_duplicate_pdf_detection(self):
+    def test_4_duplicate_pdf_detection_and_storage_service(self):
         """
-        4. Duplicate PDF:
-        Verifies identical PDF uploads produce identical SHA-256 hashes and are flagged as duplicates.
+        4. Duplicate PDF & Storage Service:
+        Verifies identical PDF uploads produce identical SHA-256 hashes and StorageService
+        uploads, verifies checksums, reads bytes, and deletes volumes cleanly.
         """
         arabic_page = "حدثنا محمد بن مسلم الزهري عن أنس بن مالك قال رسول الله صلى الله عليه وسلم"
         pdf_a = build_synthetic_pdf([arabic_page])
@@ -175,8 +197,20 @@ class TestProductionReadinessAudit(unittest.TestCase):
 
         rep_a, _ = PdfValidationService.validate_and_extract(pdf_a, "vol1_a.pdf")
         rep_b, _ = PdfValidationService.validate_and_extract(pdf_b, "vol1_b.pdf")
-
         self.assertEqual(rep_a.sha256_hash, rep_b.sha256_hash)
+
+        stored = StorageService.upload_pdf_volume(
+            book_id="b_test_store",
+            volume_number=1,
+            pdf_bytes=pdf_a,
+            original_filename="../unsafe_path/tahdhib vol 1.pdf"
+        )
+        self.assertEqual(stored.sha256_checksum, rep_a.sha256_hash)
+        self.assertNotIn("..", stored.sanitized_filename)
+        self.assertTrue(StorageService.verify_stored_object("b_test_store", 1, expected_sha256=rep_a.sha256_hash))
+        self.assertEqual(StorageService.read_pdf_bytes("b_test_store", 1), pdf_a)
+        self.assertTrue(StorageService.delete_pdf_volume("b_test_store", 1))
+        self.assertFalse(StorageService.verify_stored_object("b_test_store", 1))
 
     def test_5_incorrect_arabic_encoding_detected(self):
         """
@@ -288,7 +322,6 @@ class TestProductionReadinessAudit(unittest.TestCase):
             searchable_text=ArabicTextNormalizer.normalize_arabic("قال يحيى بن معين: هو ثقة في الحديث.")
         )
         narrator = AuditMockEntity(__name__="Narrator", id="n1", canonical_name_arabic="فلان")
-        # Statement claims scholar is Al-Bukhari, who is neither book author nor in page text
         stmt = AuditMockEntity(
             __name__="ScholarlyStatement",
             id="s1",
@@ -343,14 +376,23 @@ class TestProductionReadinessAudit(unittest.TestCase):
         self.assertIn("TA'DIL", verdict_types)
         self.assertIn("JARH", verdict_types)
 
-    def test_9_security_auth_rbac_and_rate_limiting(self):
+    def test_9_security_auth_rbac_rate_limiting_and_health_probes(self):
         """
-        Verifies PBKDF2 password hashing, invalid Bearer token rejection (401),
-        admin RBAC enforcement (403), and sliding-window rate limiting (429).
+        Verifies random-salt PBKDF2 password hashing, unauthenticated request rejection (401),
+        invalid Bearer token rejection (401), admin RBAC enforcement (403), sliding-window
+        rate limiting (429), and Cloud Run /health and /ready probes.
         """
         h1 = _hash_pw("StrongResearcherPass!123")
-        self.assertEqual(len(h1), 64)
-        self.assertNotEqual(h1, "StrongResearcherPass!123")
+        h2 = _hash_pw("StrongResearcherPass!123")
+        self.assertTrue(h1.startswith("pbkdf2_sha256$"))
+        self.assertNotEqual(h1, h2, "Each password hash must use a unique random salt")
+        self.assertTrue(_verify_pw("StrongResearcherPass!123", h1))
+        self.assertFalse(_verify_pw("WrongPassword", h1))
+
+        # Missing Authorization header must raise 401
+        with self.assertRaises(HTTPException) as ctx_missing:
+            get_current_user(authorization=None)
+        self.assertEqual(ctx_missing.exception.status_code, 401)
 
         # Invalid Bearer token must raise 401
         with self.assertRaises(HTTPException) as ctx:
@@ -377,6 +419,12 @@ class TestProductionReadinessAudit(unittest.TestCase):
         with self.assertRaises(HTTPException) as ctx_rl:
             limiter.check_rate_limit("127.0.0.1")
         self.assertEqual(ctx_rl.exception.status_code, 429)
+
+        # Health and Readiness probes
+        health = get_health()
+        ready = get_readiness()
+        self.assertIn(health.status, ("healthy", "degraded"))
+        self.assertIn(ready.status, ("ready", "degraded_ready"))
 
 
 if __name__ == "__main__":

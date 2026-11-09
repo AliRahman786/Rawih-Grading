@@ -1,8 +1,21 @@
 import os
 from functools import lru_cache
-from typing import List, Union
-from pydantic import AnyHttpUrl, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from typing import List, Optional, Union
+
+try:
+    from pydantic import field_validator
+    from pydantic_settings import BaseSettings, SettingsConfigDict
+except ImportError:
+    class BaseSettings:
+        def __init__(self, **kwargs):
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+
+    def SettingsConfigDict(**kwargs):
+        return kwargs
+
+    def field_validator(*args, **kwargs):
+        return lambda f: f
 
 
 class Settings(BaseSettings):
@@ -18,13 +31,17 @@ class Settings(BaseSettings):
     )
 
     # General
-    PROJECT_NAME: str = "RawihGrading API"
-    VERSION: str = "1.0.0"
+    PROJECT_NAME: str = os.getenv("PROJECT_NAME", "RawihGrading API")
+    VERSION: str = os.getenv("VERSION", "1.0.0")
     DESCRIPTION: str = "Islamic Hadith Narrator Research & Jarh wa Ta'dil Backend Platform"
-    ENVIRONMENT: str = "development"
-    DEBUG: bool = False
+    ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
+    DEBUG: bool = os.getenv("DEBUG", "false").lower() in ("1", "true", "yes")
     API_V1_PREFIX: str = "/api/v1"
-    SECRET_KEY: str = "default-insecure-secret-key-must-be-replaced-in-env"
+    SECRET_KEY: str = os.getenv("SECRET_KEY", "rawih-dev-ephemeral-key-override-in-production")
+
+    # Google Cloud Configuration
+    GCP_PROJECT_ID: str = os.getenv("GCP_PROJECT_ID", "")
+    GCS_BUCKET_NAME: str = os.getenv("GCS_BUCKET_NAME", "rawih-books-bucket")
 
     # CORS Settings
     ALLOWED_ORIGINS: Union[str, List[str]] = [
@@ -43,12 +60,12 @@ class Settings(BaseSettings):
         raise ValueError(v)
 
     # PostgreSQL Database Connection
-    POSTGRES_USER: str = "postgres"
-    POSTGRES_PASSWORD: str = ""
-    POSTGRES_SERVER: str = "localhost"
-    POSTGRES_PORT: int = 5432
-    POSTGRES_DB: str = "rawihgrading"
-    DATABASE_URL: str | None = None
+    POSTGRES_USER: str = os.getenv("POSTGRES_USER", "postgres")
+    POSTGRES_PASSWORD: str = os.getenv("POSTGRES_PASSWORD", "")
+    POSTGRES_SERVER: str = os.getenv("POSTGRES_SERVER", "localhost")
+    POSTGRES_PORT: int = int(os.getenv("POSTGRES_PORT", "5432"))
+    POSTGRES_DB: str = os.getenv("POSTGRES_DB", "rawihgrading")
+    DATABASE_URL: Optional[str] = os.getenv("DATABASE_URL")
 
     # SQLAlchemy Engine Pool Settings
     DB_POOL_SIZE: int = 5
@@ -57,8 +74,8 @@ class Settings(BaseSettings):
     DB_POOL_TIMEOUT: int = 30
 
     # Structured Logging
-    LOG_LEVEL: str = "INFO"
-    LOG_FORMAT: str = "json"  # "json" or "standard"
+    LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
+    LOG_FORMAT: str = os.getenv("LOG_FORMAT", "json")
 
     def get_database_url(self) -> str:
         """

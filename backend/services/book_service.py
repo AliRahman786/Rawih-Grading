@@ -4,8 +4,14 @@ try:
     from backend.models.book import Book
 except ImportError:
     Session = None
-    joinedload = lambda *args: None
-    Book = None
+    joinedload = lambda *args, **kwargs: None
+    class Book:  # type: ignore
+        id = "id"
+        volumes = "volumes"
+        def __init__(self, **kwargs):
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+
 from backend.schemas.book import BookCreate
 
 

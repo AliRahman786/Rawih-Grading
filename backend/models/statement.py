@@ -17,6 +17,7 @@ class ScholarlyStatement(TimeStampedModel):
 
     id = Column(String(36), primary_key=True, default=lambda: str(uuid.uuid4()))
     narrator_id = Column(String(36), ForeignKey("narrators.id", ondelete="CASCADE"), nullable=False, index=True)
+    scholar_id = Column(String(36), ForeignKey("scholars.id", ondelete="SET NULL"), nullable=True, index=True)
 
     scholar_name_arabic = Column(String(255), nullable=False, index=True)
     scholar_name_english = Column(String(255), nullable=False, index=True)
@@ -44,6 +45,7 @@ class ScholarlyStatement(TimeStampedModel):
 
     # Relationships
     narrator = relationship("Narrator", back_populates="statements")
+    scholar = relationship("Scholar", back_populates="statements")
     citations = relationship("Citation", back_populates="statement", cascade="all, delete-orphan")
 
     def __repr__(self) -> str:

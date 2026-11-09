@@ -4,19 +4,30 @@ import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.material3.Surface
+import androidx.compose.foundation.layout.*
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.*
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.ui.unit.dp
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.model.NavDestination
 import com.example.ui.components.AcademicTopBar
 import com.example.ui.components.AdaptiveNavigationScaffold
 import com.example.ui.screens.*
+import com.example.ui.theme.CriticismCrimson
+import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.RawihGradingTheme
 import com.example.util.rememberWindowDimensions
 import com.example.viewmodel.MainViewModel
@@ -31,7 +42,12 @@ class MainActivity : ComponentActivity() {
       val uiState by viewModel.uiState.collectAsState()
       val windowDimensions = rememberWindowDimensions()
 
-      // Dynamically switch layout direction based on selected language (RTL for Arabic)
+      LaunchedEffect(Unit) {
+        if (uiState.allNarrators.isEmpty() && uiState.books.isEmpty()) {
+          viewModel.refreshBackendData()
+        }
+      }
+
       val layoutDirection = if (uiState.currentLanguage.isRtl) {
         LayoutDirection.Rtl
       } else {
@@ -49,12 +65,86 @@ class MainActivity : ComponentActivity() {
               language = uiState.currentLanguage,
               windowDimensions = windowDimensions,
               topBar = {
-                AcademicTopBar(
-                  language = uiState.currentLanguage,
-                  themeMode = uiState.themeMode,
-                  onLanguageChange = { viewModel.setLanguage(it) },
-                  onThemeModeChange = { viewModel.setThemeMode(it) }
-                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                  AcademicTopBar(
+                    language = uiState.currentLanguage,
+                    themeMode = uiState.themeMode,
+                    onLanguageChange = { viewModel.setLanguage(it) },
+                    onThemeModeChange = { viewModel.setThemeMode(it) }
+                  )
+                  if (uiState.isLoading) {
+                    LinearProgressIndicator(
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("global_loading_indicator"),
+                      color = ElegantGold
+                    )
+                  }
+                  uiState.networkError?.let { errorMsg ->
+                    Surface(
+                      color = CriticismCrimson.copy(alpha = 0.16f),
+                      modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("global_network_error_banner")
+                    ) {
+                      Row(
+                        modifier = Modifier
+                          .fillMaxWidth()
+                          .padding(horizontal = 16.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                      ) {
+                        Icon(
+                          Icons.Default.CloudOff,
+                          contentDescription = "Network Error",
+                          tint = CriticismCrimson,
+                          modifier = Modifier.size(18.dp)
+                        )
+                        Text(
+                          text = errorMsg,
+                          style = MaterialTheme.typography.bodySmall,
+                          color = MaterialTheme.colorScheme.onSurface,
+                          modifier = Modifier.weight(1f)
+                        )
+                        TextButton(
+                          onClick = { viewModel.refreshBackendData() },
+                          modifier = Modifier.testTag("retry_network_btn")
+                        ) {
+                          Icon(
+                            Icons.Default.Refresh,
+                            contentDescription = "Retry",
+                            tint = ElegantGold,
+                            modifier = Modifier.size(16.dp)
+                          )
+                          Spacer(modifier = Modifier.width(4.dp))
+                          Text("Retry", color = ElegantGold, style = MaterialTheme.typography.labelSmall)
+                        }
+                        IconButton(
+                          onClick = { viewModel.setTab(NavDestination.SETTINGS) },
+                          modifier = Modifier.size(28.dp).testTag("error_banner_settings_btn")
+                        ) {
+                          Icon(
+                            Icons.Default.Settings,
+                            contentDescription = "API Settings",
+                            tint = ElegantGold,
+                            modifier = Modifier.size(16.dp)
+                          )
+                        }
+                        IconButton(
+                          onClick = { viewModel.dismissNetworkError() },
+                          modifier = Modifier.size(28.dp).testTag("dismiss_network_error_btn")
+                        ) {
+                          Icon(
+                            Icons.Default.Close,
+                            contentDescription = "Dismiss Error",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp)
+                          )
+                        }
+                      }
+                    }
+                  }
+                }
               }
             ) { _ ->
               when (uiState.currentTab) {

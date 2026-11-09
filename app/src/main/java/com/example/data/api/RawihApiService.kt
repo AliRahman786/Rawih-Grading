@@ -128,4 +128,19 @@ interface RawihApiService {
   suspend fun translateRomanUrdu(
     @Body body: GeminiTranslateReqDto
   ): Response<GeminiTranslateResDto>
+
+  @POST("api/v1/gemini/explain/terminology")
+  suspend fun explainTerminology(
+    @Body body: GeminiTerminologyReqDto
+  ): Response<GeminiTerminologyResDto>
+
+  @POST("api/v1/gemini/explain/passage")
+  suspend fun explainPassage(
+    @Body body: GeminiPassageExplainReqDto
+  ): Response<GeminiPassageExplainResDto>
+
+  @POST("api/v1/gemini/evidence/structured")
+  suspend fun structureEvidence(
+    @Body body: GeminiStructuredEvidenceReqDto
+  ): Response<GeminiStructuredEvidenceResDto>
 }

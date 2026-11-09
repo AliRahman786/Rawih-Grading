@@ -1,7 +1,13 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
-from backend.database import get_db
+from backend.api.fastapi_compat import APIRouter, Depends, HTTPException, Query, status
+try:
+    from sqlalchemy.orm import Session
+    from backend.database import get_db
+except ImportError:
+    Session = None
+    get_db = lambda: None
+
+from backend.api.v1.endpoints.auth import require_admin
 from backend.schemas.narrator import (
     NarratorCreate,
     NarratorUpdate,
@@ -12,6 +18,7 @@ from backend.schemas.narrator import (
     NarratorMatchResult,
     DuplicateCandidate,
 )
+from backend.schemas.user import UserProfileResponse
 from backend.services.narrator_service import NarratorService
 from backend.services.narrator_identity_service import NarratorIdentityService
 
@@ -55,11 +62,12 @@ def list_narrators(
 @router.get(
     "/duplicates",
     response_model=List[DuplicateCandidate],
-    summary="Detect Duplicate Narrator Identities",
+    summary="Detect Duplicate Narrator Identities (Admin Only)",
     description="Identifies potential duplicate narrator entries for administrator academic review."
 )
 def detect_duplicate_identities(
     limit: int = Query(50, ge=1, le=100),
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -92,11 +100,12 @@ def get_narrator(
     "",
     response_model=NarratorRead,
     status_code=status.HTTP_201_CREATED,
-    summary="Register Narrator",
+    summary="Register Narrator (Admin Only)",
     description="Creates a new canonical narrator record."
 )
 def create_narrator(
     narrator_in: NarratorCreate,
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     if narrator_in.id:
@@ -118,6 +127,7 @@ def create_narrator(
 def update_narrator(
     narrator_id: str,
     update_in: NarratorUpdate,
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     try:
@@ -130,12 +140,13 @@ def update_narrator(
     "/{narrator_id}/aliases",
     response_model=NarratorAliasRead,
     status_code=status.HTTP_201_CREATED,
-    summary="Add Verified Narrator Alias",
+    summary="Add Verified Narrator Alias (Admin Only)",
     description="Attaches an authentic alias or variant spelling to an existing narrator record."
 )
 def add_narrator_alias(
     narrator_id: str,
     alias_in: NarratorAliasCreate,
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     try:
@@ -147,11 +158,12 @@ def add_narrator_alias(
 @router.delete(
     "/aliases/{alias_id}",
     status_code=status.HTTP_204_NO_CONTENT,
-    summary="Remove Narrator Alias",
+    summary="Remove Narrator Alias (Admin Only)",
     description="Removes an incorrect or spurious alias."
 )
 def delete_narrator_alias(
     alias_id: str,
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     deleted = NarratorIdentityService.remove_alias(db, alias_id=alias_id)

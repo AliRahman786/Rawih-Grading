@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.annotation.VisibleForTesting
 import com.example.data.api.*
 import com.example.model.*
 import kotlinx.coroutines.Dispatchers
@@ -8,6 +9,10 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withContext
+import java.io.IOException
+import java.net.ConnectException
+import java.net.SocketTimeoutException
+import java.net.UnknownHostException
 
 object RawihRepository {
 
@@ -24,341 +29,59 @@ object RawihRepository {
   private val _apiBaseUrl = MutableStateFlow(ApiClient.getBaseUrl())
   val apiBaseUrl: StateFlow<String> = _apiBaseUrl.asStateFlow()
 
-  // Canonical Books
-  private val _books = MutableStateFlow(
-    listOf(
-      IslamicBook(
-        id = "b1",
-        titleArabic = "تهذيب التهذيب",
-        titleEnglish = "Tahdhib al-Tahdhib",
-        titleRomanUrdu = "Tehzeeb al-Tehzeeb",
-        authorArabic = "الحافظ ابن حجر العسقلاني",
-        authorEnglish = "Al-Hafiz Ibn Hajar al-Asqalani",
-        deathYearHijri = 852,
-        totalVolumes = 12,
-        verifiedTextPdf = true,
-        descriptionEnglish = "The definitive encyclopedic biographical dictionary of Hadith transmitters by Ibn Hajar, critically summarizing earlier works with rigorous editorial verification.",
-        descriptionArabic = "من أجلّ كتب تراجم رواة الحديث، اختصر فيه الحافظ تهذيب الكمال للمزي مع زيادات نفيسة ونقول دقيقة.",
-        descriptionRomanUrdu = "Ibn Hajar al-Asqalani ki azeem tareen tareekhi o rijal ki kitab jo Tehzib al-Kamal ka khulasa aur nafees izafat par mushtamil hai."
-      ),
-      IslamicBook(
-        id = "b2",
-        titleArabic = "ميزان الاعتدال في نقد الرجال",
-        titleEnglish = "Mizan al-I'tidal fi Naqd al-Rijal",
-        titleRomanUrdu = "Meezan al-E'tidaal fi Naqd al-Rijal",
-        authorArabic = "الإمام شمس الدين الذهبي",
-        authorEnglish = "Imam Shams al-Din al-Dhahabi",
-        deathYearHijri = 748,
-        totalVolumes = 4,
-        verifiedTextPdf = true,
-        descriptionEnglish = "Al-Dhahabi's masterpiece cataloging criticized, weak, and disputed narrators, setting benchmarks for critical equilibrium in Hadith sciences.",
-        descriptionArabic = "عمدة المحققين في بيان أحوال الرواة المتكلم فيهم وبيان من تُوبِع ومن تُرك.",
-        descriptionRomanUrdu = "Imam al-Dhahabi ki mashhoor kitab jisme mutakallam feeh ruwaat par aitidaal ke sath tehqeeq ki gayi hai."
-      ),
-      IslamicBook(
-        id = "b3",
-        titleArabic = "الجرح والتعديل",
-        titleEnglish = "Al-Jarh wa al-Ta'dil",
-        titleRomanUrdu = "Al-Jarh wa al-Ta'deel",
-        authorArabic = "الإمام ابن أبي حاتم الرازي",
-        authorEnglish = "Imam Ibn Abi Hatim al-Razi",
-        deathYearHijri = 327,
-        totalVolumes = 9,
-        verifiedTextPdf = true,
-        descriptionEnglish = "Early foundational authority documenting direct verdicts from classical masters including Abu Zur'ah and Abu Hatim al-Razi.",
-        descriptionArabic = "المرجع المتقدم الصادر في القرن الرابع الهجري برواية أقوال أئمة الحديث الكبار كأبي زرعة وأبي حاتم.",
-        descriptionRomanUrdu = "Chothi sadi Hijri ka bunyadi marja jisme Abu Hatim aur Abu Zur'ah ar-Razi ke barah-e-raast faislay darj hain."
-      ),
-      IslamicBook(
-        id = "b4",
-        titleArabic = "تقريب التهذيب",
-        titleEnglish = "Taqrib al-Tahdhib",
-        titleRomanUrdu = "Taqreeb al-Tehzeeb",
-        authorArabic = "الحافظ ابن حجر العسقلاني",
-        authorEnglish = "Al-Hafiz Ibn Hajar al-Asqalani",
-        deathYearHijri = 852,
-        totalVolumes = 1,
-        verifiedTextPdf = true,
-        descriptionEnglish = "Concise single-volume codification assigning precise one-line verdicts for thousands of transmitters of the Six Books.",
-        descriptionArabic = "خلاصة مركّزة لأحكام رواة الكتب الستة بعبارات موجزة ودقيقة كـ (ثقة ثبت) أو (صدوق حسن الحديث).",
-        descriptionRomanUrdu = "Kutub-e-Sitta ke ruwaat par Ibn Hajar ke jami o mukhtasar faislon ka mustanad majmua."
-      )
-    )
-  )
+  // Production state starts empty and is populated exclusively from the FastAPI backend
+  private val _books = MutableStateFlow<List<IslamicBook>>(emptyList())
   val books: StateFlow<List<IslamicBook>> = _books.asStateFlow()
 
-  // Narrators Store
-  private val _narrators = MutableStateFlow(
-    listOf(
-      Narrator(
-        id = "n_zuhri",
-        nameArabic = "محمد بن مسلم بن عبيد الله بن عبد الله بن شهاب الزهري",
-        nameEnglish = "Muhammad ibn Muslim ibn Shihab al-Zuhri",
-        canonicalName = "Muhammad ibn Muslim al-Zuhri",
-        kunya = "أبو بكر القرشي الزهري المدني",
-        nasab = "القرشي الزهري المدني (ينتهي نسبه إلى زهرة بن كلاب)",
-        alternativeNames = listOf("ابن شهاب الزهري", "أبو بكر الزهري", "الزهري المدني"),
-        verifiedTeachers = listOf("سعيد بن المسيب", "عروة بن الزبير", "علي بن الحسين (زين العابدين)", "أنس بن مالك (صحابي)", "سهل بن سعد الساعدي (صحابي)"),
-        verifiedStudents = listOf("الإمام مالك بن أنس", "سفيان بن عيينة", "معمر بن راشد", "الأوزاعي", "الليث بن سعد"),
-        generation = "Tabi'i (Middle Rank)",
-        generationArabic = "الطبقة الرابعة: صغار التابعين وأوساطهم",
-        overallGradeArabic = "ثقة ثبت، فقيه إمام متفق على جلالته وإتقانه",
-        overallGradeEnglish = "Siqah Thabt (Trustworthy, Impeccable Precision, Universally Accepted)",
-        overallGradeRomanUrdu = "Siqah Thabt, Imam-e-Hadith, Muttafaq Alayh",
-        deathYearHijri = 124,
-        biographyEnglish = "Abu Bakr Muhammad ibn Muslim al-Zuhri is universally acknowledged as one of the chief cornerstones of Hadith preservation. Commissioned by Caliph Umar ibn Abd al-Aziz to initiate official compilation.",
-        biographyArabic = "الإمام العلم الحافظ، رأس أهل الحجاز في الحديث والفقه، أول من دوّن الحديث النبوي الشريف بأمر عمر بن عبد العزيز.",
-        biographyRomanUrdu = "Imam Muhammad ibn Muslim al-Zuhri uloom-e-hadith ke azeem sutoon hain. Khalifa Umar bin Abdul Aziz ke hukum par hadith ki pehli ba-zabta tadween farmayi.",
-        isBookmarked = true,
-        evaluations = listOf(
-          Evaluation(
-            id = "ev_z1",
-            scholarNameArabic = "يحيى بن معين",
-            scholarNameEnglish = "Yahya ibn Ma'in",
-            type = EvaluationType.PRAISE,
-            statementArabic = "أثبت الناس في الحديث الزهري، ثم مالك، ثم يحيى بن سعيد الأنصاري.",
-            statementEnglish = "The most precise and solid of all people in Hadith is al-Zuhri, followed by Malik, then Yahya ibn Sa'id.",
-            statementRomanUrdu = "Hadith me sab se zyada thabt o pukhta al-Zuhri hain, phir Malik, phir Yahya ibn Sa'id.",
-            bookTitleArabic = "تهذيب التهذيب",
-            bookTitleEnglish = "Tahdhib al-Tahdhib",
-            volume = 9,
-            page = 448,
-            verificationStatus = SourceVerificationStatus.VERIFIED_SOURCE
-          ),
-          Evaluation(
-            id = "ev_z2",
-            scholarNameArabic = "الإمام أحمد بن حنبل",
-            scholarNameEnglish = "Ahmad ibn Hanbal",
-            type = EvaluationType.PRAISE,
-            statementArabic = "الزهري أحسن الناس حديثاً، وأجود الناس إسناداً.",
-            statementEnglish = "Al-Zuhri has the most beautiful of traditions and the highest quality chains of transmission.",
-            statementRomanUrdu = "Al-Zuhri tamam logon me behtareen hadith aur aala tareen asnaad wale hain.",
-            bookTitleArabic = "الجرح والتعديل",
-            bookTitleEnglish = "Al-Jarh wa al-Ta'dil",
-            volume = 8,
-            page = 74,
-            verificationStatus = SourceVerificationStatus.VERIFIED_SOURCE
-          ),
-          Evaluation(
-            id = "ev_z3",
-            scholarNameArabic = "ابن حجر العسقلاني",
-            scholarNameEnglish = "Ibn Hajar al-Asqalani",
-            type = EvaluationType.PRAISE,
-            statementArabic = "الفقيه الحافظ، متفق على جلالته وإتقانه، وهو رأس الطبقة الرابعة.",
-            statementEnglish = "The Jurist, Master of Memory, universally agreed upon regarding his grandeur and mastery.",
-            statementRomanUrdu = "Faqih o Hafiz, unki jalalat o itqaan par ijma hai, tabqa chahrum ke sardar hain.",
-            bookTitleArabic = "تقريب التهذيب",
-            bookTitleEnglish = "Taqrib al-Tahdhib",
-            volume = 1,
-            page = 506,
-            verificationStatus = SourceVerificationStatus.VERIFIED_SOURCE
-          ),
-          Evaluation(
-            id = "ev_z4",
-            scholarNameArabic = "الشافعي",
-            scholarNameEnglish = "Al-Shafi'i",
-            type = EvaluationType.NEUTRAL,
-            statementArabic = "لولا الزهري لذهبت السنن من المدينة.",
-            statementEnglish = "Were it not for al-Zuhri, traditions would have vanished from Medina; yet one examines his transmission from junior contemporaries.",
-            statementRomanUrdu = "Agar Zuhri na hote to Madinah se sunan mit jatien, tahum sagheer tabqat se riwayat me tahqeeq lazim hai.",
-            bookTitleArabic = "ميزان الاعتدال",
-            bookTitleEnglish = "Mizan al-I'tidal",
-            volume = 3,
-            page = 650,
-            verificationStatus = SourceVerificationStatus.NEEDS_REVIEW
-          )
-        )
-      ),
-      Narrator(
-        id = "n_malik",
-        nameArabic = "مالك بن أنس بن مالك الأصبحي",
-        nameEnglish = "Malik ibn Anas",
-        kunya = "أبو عبد الله المدني (إمام دار الهجرة)",
-        generation = "Tabi' al-Tabi'in (Leading Masters)",
-        generationArabic = "الطبقة الخامسة: كبار أتباع التابعين",
-        overallGradeArabic = "أمير المؤمنين في الحديث، حجة الأمة",
-        overallGradeEnglish = "Amir al-Mu'minin fi al-Hadith (Commander of the Faithful in Hadith)",
-        overallGradeRomanUrdu = "Amir al-Mu'minin fil Hadith, Imam Dar al-Hijrah",
-        deathYearHijri = 179,
-        biographyEnglish = "The celebrated Imam of Medina and author of Al-Muwatta. Renowned for supreme scrutiny of narrators, refusing to transmit from anyone unless their piety and precision were exemplary.",
-        biographyArabic = "إمام دار الهجرة، أحد الأئمة الأربعة، فقيه الأمة وأحد أشد الناس تثبتاً في الرجال ونقداً للأسانيد.",
-        biographyRomanUrdu = "Imam Malik Madina Munawwarah ke azeem Imam hain. Rijal ki tehqeeq me nihayat mohtat the aur sirf pukhta sanad qubool farmate the.",
-        isBookmarked = true,
-        evaluations = listOf(
-          Evaluation(
-            id = "ev_m1",
-            scholarNameArabic = "الإمام الشافعي",
-            scholarNameEnglish = "Al-Imam al-Shafi'i",
-            type = EvaluationType.PRAISE,
-            statementArabic = "إذا جاءك الأثر عن مالك فشُدّ به يدك، مالك حجة الله على خلقه بعد التابعين.",
-            statementEnglish = "When a narration reaches you from Malik, hold firmly to it. Malik is Allah's proof upon His creation after the Tabi'in.",
-            statementRomanUrdu = "Jab Malik se riwayat aaye to use mazbooti se thaam lo, wo Tabi'een ke baad Hujjatullah hain.",
-            bookTitleArabic = "تهذيب التهذيب",
-            bookTitleEnglish = "Tahdhib al-Tahdhib",
-            volume = 10,
-            page = 7
-          ),
-          Evaluation(
-            id = "ev_m2",
-            scholarNameArabic = "سفيان بن عيينة",
-            scholarNameEnglish = "Sufyan ibn 'Uyaynah",
-            type = EvaluationType.PRAISE,
-            statementArabic = "مالك عالم أهل الحجاز، وهو حجة زمانه، ما كان أشد انتقاده للرجال.",
-            statementEnglish = "Malik was the scholar of Hijaz and the authority of his era; none was more rigorous than him in scrutinizing men.",
-            statementRomanUrdu = "Malik Hijaz ke aalim aur zamane ki hujjat the, rijal ki parakh me unse sakht koi na tha.",
-            bookTitleArabic = "ميزان الاعتدال",
-            bookTitleEnglish = "Mizan al-I'tidal",
-            volume = 3,
-            page = 426
-          )
-        )
-      ),
-      Narrator(
-        id = "n_ibn_sirin",
-        nameArabic = "محمد بن سيرين الأنصاري",
-        nameEnglish = "Muhammad ibn Sirin",
-        kunya = "أبو بكر البصري",
-        generation = "Tabi'i (Senior Rank)",
-        generationArabic = "الطبقة الثالثة: كبار التابعين",
-        overallGradeArabic = "ثقة ثبت، فقيه فاضل، صاحب المقولة المشهورة في الإسناد",
-        overallGradeEnglish = "Siqah Thabt (Trustworthy, Exemplary Jurist, Architect of Isnad Scrutiny)",
-        overallGradeRomanUrdu = "Siqah Thabt, Faqih, Isnad ke bunyadi muhaqqiq",
-        deathYearHijri = 110,
-        biographyEnglish = "Renowned Tabi'i of Basra who formulated the celebrated golden principle: 'Indeed this knowledge is religion, so scrutinize whom you take your religion from.'",
-        biographyArabic = "الإمام الرباني التابعي الجليل، صاحب العبارة الخالدة: «إن هذا العلم دين فانظروا عمن تأخذون دينكم».",
-        biographyRomanUrdu = "Basra ke mashhoor Tabi'i jinhon ne Asma-ur-Rijal ka bunyadi qanoon irshad farmaya ke ilm-e-hadith deen hai, lihaaza ghaur se dekho kis se le rahe ho.",
-        isBookmarked = false,
-        evaluations = listOf(
-          Evaluation(
-            id = "ev_s1",
-            scholarNameArabic = "عثمان البتي",
-            scholarNameEnglish = "Uthman al-Batti",
-            type = EvaluationType.PRAISE,
-            statementArabic = "لم يكن بالبصرة أحد أعلم بالقضاء والحديث من محمد بن سيرين.",
-            statementEnglish = "There was no one in Basra more knowledgeable in legal judgment and Hadith than Muhammad ibn Sirin.",
-            statementRomanUrdu = "Basra me qaza aur hadith me Muhammad ibn Sirin se badhkar koi na tha.",
-            bookTitleArabic = "تهذيب التهذيب",
-            bookTitleEnglish = "Tahdhib al-Tahdhib",
-            volume = 9,
-            page = 215
-          )
-        )
-      ),
-      Narrator(
-        id = "n_shubah",
-        nameArabic = "شعبة بن الحجاج بن الورد العتكي",
-        nameEnglish = "Shu'bah ibn al-Hajjaj",
-        kunya = "أبو بسطام الواسطي ثم البصري",
-        generation = "Tabi' al-Tabi'in (Pioneer of Naqd)",
-        generationArabic = "الطبقة السابعة: كبار أتباع التابعين",
-        overallGradeArabic = "أمير المؤمنين في الحديث، أول من فتش عن الرجال بالعراق",
-        overallGradeEnglish = "Amir al-Mu'minin fi al-Hadith (Pioneer Critic of Transmitters in Iraq)",
-        overallGradeRomanUrdu = "Amir al-Mu'minin fil Hadith, Iraq me rijal ke awwileen naqid",
-        deathYearHijri = 160,
-        biographyEnglish = "Shu'bah was the supreme master who initiated systematic criticism of hadith transmitters in Iraq. Al-Thawri called him the Commander of the Faithful in Hadith.",
-        biographyArabic = "إمام أئمة الجرح والتعديل، أول من سبر أحوال الرواة بالعراق وذبّ عن سنة المصطفى ﷺ بأقصى التثبت.",
-        biographyRomanUrdu = "Shu'bah ibn al-Hajjaj Iraq me Asma-ur-Rijal aur Jarh wa Ta'deel ke sab se pehle ba-qaida imam hain.",
-        isBookmarked = false,
-        evaluations = listOf(
-          Evaluation(
-            id = "ev_sh1",
-            scholarNameArabic = "سفيان الثوري",
-            scholarNameEnglish = "Sufyan al-Thawri",
-            type = EvaluationType.PRAISE,
-            statementArabic = "شعبة أمير المؤمنين في الحديث.",
-            statementEnglish = "Shu'bah is the Commander of the Faithful in Hadith.",
-            statementRomanUrdu = "Shu'bah hadith me Amir al-Mu'minin hain.",
-            bookTitleArabic = "الجرح والتعديل",
-            bookTitleEnglish = "Al-Jarh wa al-Ta'dil",
-            volume = 1,
-            page = 126
-          )
-        )
-      ),
-      Narrator(
-        id = "n_maslub",
-        nameArabic = "محمد بن سعيد الشامي (المصلوب)",
-        nameEnglish = "Muhammad ibn Sa'id al-Shami (Al-Maslub)",
-        kunya = "أبو عبد الرحمن الأسدي",
-        generation = "Tabi' al-Tabi'in (Disputed)",
-        generationArabic = "الطبقة السابعة: المتروكون والوضاعون",
-        overallGradeArabic = "كذاب وضّاع للحديث بإجماع أئمة النقد، صُلب في الزندقة",
-        overallGradeEnglish = "Matruk / Kadhdhab (Notorious Fabricator, Severely Rejected by Consensus)",
-        overallGradeRomanUrdu = "Kadhdhab, Wazzah (Jhoota aur Hadith ghadne wala, bil-ittifaq matruk)",
-        deathYearHijri = 140,
-        biographyEnglish = "Infamous fabricator who forged hundreds of counterfeit chains. Executed by the authorities for heresy and systematic distortion of hadith.",
-        biographyArabic = "رجل سوء وضاع للحديث النبوي، كان يقلب الأسانيد ويضع متوناً باطلة، أجمع النقاد على ترك حديثه وبطلانه.",
-        biographyRomanUrdu = "Mashhoor hadith ghadne wala shakhs jiske riwayat par tamam aimma ne sakht tareen jarh ki aur use matruk qarar diya.",
-        isBookmarked = false,
-        evaluations = listOf(
-          Evaluation(
-            id = "ev_ms1",
-            scholarNameArabic = "الإمام أحمد بن حنبل",
-            scholarNameEnglish = "Ahmad ibn Hanbal",
-            type = EvaluationType.CRITICISM,
-            statementArabic = "محمد بن سعيد الشامي المصلوب: كذاب، يضع الحديث عمداً.",
-            statementEnglish = "Muhammad ibn Sa'id al-Shami al-Maslub: a blatant liar who fabricated hadith intentionally.",
-            statementRomanUrdu = "Muhammad ibn Sa'id al-Shami: Jhoota hai, jaan boojh kar hadith ghadta tha.",
-            bookTitleArabic = "ميزان الاعتدال",
-            bookTitleEnglish = "Mizan al-I'tidal",
-            volume = 3,
-            page = 562
-          ),
-          Evaluation(
-            id = "ev_ms2",
-            scholarNameArabic = "يحيى بن معين",
-            scholarNameEnglish = "Yahya ibn Ma'in",
-            type = EvaluationType.CRITICISM,
-            statementArabic = "ليس بشيء، وضع أربعة آلاف حديث.",
-            statementEnglish = "He is entirely worthless; he fabricated four thousand counterfeit hadiths.",
-            statementRomanUrdu = "Wo kisi shumar me nahi, usne char hazar jhooti ahadith ghadeen.",
-            bookTitleArabic = "الجرح والتعديل",
-            bookTitleEnglish = "Al-Jarh wa al-Ta'dil",
-            volume = 7,
-            page = 262
-          )
-        )
-      )
-    )
-  )
+  private val _narrators = MutableStateFlow<List<Narrator>>(emptyList())
   val narrators: StateFlow<List<Narrator>> = _narrators.asStateFlow()
 
-  // Search History
-  private val _searchHistory = MutableStateFlow(
-    listOf(
-      SearchHistoryItem("h1", "الزهري", "2 hours ago", 1),
-      SearchHistoryItem("h2", "مالك بن أنس", "Yesterday", 1),
-      SearchHistoryItem("h3", "ثقة ثبت", "3 days ago", 3),
-      SearchHistoryItem("h4", "ابن سيرين", "Last week", 1)
-    )
-  )
+  private val _searchHistory = MutableStateFlow<List<SearchHistoryItem>>(emptyList())
   val searchHistory: StateFlow<List<SearchHistoryItem>> = _searchHistory.asStateFlow()
 
-  // User Profile
   private val _userProfile = MutableStateFlow(
     UserProfile(
-      email = "researcher@rawihgrading.org",
-      name = "Researcher in Hadith Sciences",
-      titleRole = "Academic Rijal & Isnad Analyst",
-      institution = "Center for Classical Hadith Studies",
-      memberSinceHijri = "1445 AH",
-      narratorsStudiedCount = 142,
-      bookmarksCount = 2,
-      notesCount = 18,
+      email = null,
+      name = "Unauthenticated Researcher",
+      titleRole = "Sign in to sync bookmarks & history",
+      institution = "RawihGrading Research Platform",
+      memberSinceHijri = "-",
+      narratorsStudiedCount = 0,
+      bookmarksCount = 0,
+      notesCount = 0,
       isPreviewSession = false,
       isLoggedIn = false
     )
   )
   val userProfile: StateFlow<UserProfile> = _userProfile.asStateFlow()
 
-  // Library canonical statistics
-  val libraryStats = LibraryStats(
-    canonicalBooksCount = 4,
-    totalVolumesCount = 26,
-    indexedPagesCount = 14850,
-    verifiedCitationsCount = 3820
+  private val _libraryStats = MutableStateFlow(
+    LibraryStats(
+      canonicalBooksCount = 0,
+      totalVolumesCount = 0,
+      indexedPagesCount = 0,
+      verifiedCitationsCount = 0
+    )
   )
+  val libraryStatsFlow: StateFlow<LibraryStats> = _libraryStats.asStateFlow()
+  val libraryStats: LibraryStats
+    get() = _libraryStats.value
 
+  init {
+    ApiClient.onUnauthorizedCallback = {
+      _userProfile.update {
+        it.copy(
+          isLoggedIn = false,
+          email = null,
+          name = "Unauthenticated Researcher",
+          titleRole = "Session expired — please sign in again"
+        )
+      }
+      _networkError.value = "Authentication session expired (HTTP 401). Please sign in again."
+    }
+  }
+
+  // Classical Jarh wa Ta'dil reference glossary (static methodology documentation)
   val methodologyTiers = listOf(
     MethodologyTier(
       rank = 1,
@@ -427,15 +150,72 @@ object RawihRepository {
   val geminiConfig: StateFlow<GeminiConfig> = _geminiConfig.asStateFlow()
 
   // -------------------------------------------------------------
+  // Error Formatting Helpers
+  // -------------------------------------------------------------
+  private fun formatHttpError(code: Int, context: String): String {
+    return when (code) {
+      401 -> "Session expired or unauthenticated (HTTP 401) during $context. Please sign in."
+      403 -> "Access denied (HTTP 403) during $context. Insufficient permissions."
+      404 -> "$context not found on server (HTTP 404)."
+      429 -> "Rate limit exceeded (HTTP 429). Please wait a moment and try again."
+      in 500..599 -> "Backend server error (HTTP $code) during $context. Please try again later."
+      else -> "$context failed (HTTP $code)."
+    }
+  }
+
+  private fun formatNetworkException(e: Throwable, context: String): String {
+    return when (e) {
+      is SocketTimeoutException -> "Request timed out while contacting ${ApiClient.getBaseUrl()} ($context)."
+      is UnknownHostException, is ConnectException ->
+        "Backend unreachable at ${ApiClient.getBaseUrl()} ($context). Verify network connection or API URL in Settings."
+      is IOException -> "Network I/O error during $context: ${e.localizedMessage ?: "Connection interrupted"}"
+      else -> "Error during $context: ${e.localizedMessage ?: "Unexpected error"}"
+    }
+  }
+
+  private fun recalculateLibraryStats() {
+    val currentBooks = _books.value
+    val currentNarrators = _narrators.value
+    val totalVolumes = currentBooks.sumOf { it.totalVolumes }
+    val totalCitations = currentNarrators.sumOf { it.evaluations.size }
+    _libraryStats.value = LibraryStats(
+      canonicalBooksCount = currentBooks.size,
+      totalVolumesCount = totalVolumes,
+      indexedPagesCount = _libraryStats.value.indexedPagesCount,
+      verifiedCitationsCount = totalCitations
+    )
+  }
+
+  // -------------------------------------------------------------
   // Backend Base URL Configuration
   // -------------------------------------------------------------
-  fun updateBaseUrl(newUrl: String) {
-    ApiClient.setBaseUrl(newUrl)
-    _apiBaseUrl.value = ApiClient.getBaseUrl()
+  fun updateBaseUrl(newUrl: String, enforceProductionRules: Boolean = false): Result<String> {
+    val res = ApiClient.setBaseUrl(newUrl, enforceProductionRules = enforceProductionRules)
+    res.onSuccess { validUrl ->
+      _apiBaseUrl.value = validUrl
+      _networkError.value = null
+    }.onFailure { err ->
+      _networkError.value = err.message ?: "Invalid API Base URL"
+    }
+    return res
   }
 
   fun clearNetworkError() {
     _networkError.value = null
+  }
+
+  @VisibleForTesting
+  fun resetStateForTesting(
+    books: List<IslamicBook> = emptyList(),
+    narrators: List<Narrator> = emptyList(),
+    history: List<SearchHistoryItem> = emptyList()
+  ) {
+    _books.value = books
+    _narrators.value = narrators
+    _searchHistory.value = history
+    _networkError.value = null
+    _isLoading.value = false
+    recalculateLibraryStats()
   }
 
   // -------------------------------------------------------------
@@ -445,15 +225,19 @@ object RawihRepository {
     _isLoading.value = true
     _networkError.value = null
     try {
-      val response = ApiClient.service.login(LoginRequestDto(email = email, password = pass))
+      val response = ApiClient.service.login(LoginRequestDto(email = email.trim(), password = pass))
       if (response.isSuccessful && response.body() != null) {
         val authDto = response.body()!!
         ApiClient.setAuthToken(authDto.accessToken)
         val profile = UserProfile(
           email = authDto.user.email,
           name = authDto.user.fullName ?: authDto.user.email.substringBefore("@"),
-          titleRole = if (authDto.user.role == "admin") "Senior Hadith Specialist" else "Isnad & Rijal Researcher",
-          institution = "Center for Classical Hadith Studies",
+          titleRole = if (authDto.user.role.equals("admin", ignoreCase = true)) {
+            "Administrator • Hadith Library Curator"
+          } else {
+            "Academic Rijal & Isnad Researcher"
+          },
+          institution = "RawihGrading Research Platform",
           memberSinceHijri = authDto.user.memberSince,
           narratorsStudiedCount = authDto.user.narratorsStudiedCount,
           bookmarksCount = authDto.user.bookmarksCount,
@@ -462,17 +246,16 @@ object RawihRepository {
           isLoggedIn = true
         )
         _userProfile.value = profile
-        // Sync user bookmarks and search history
         refreshBookmarksFromApi()
         refreshSearchHistoryFromApi()
         Result.success(profile)
       } else {
-        val msg = "Authentication failed (HTTP ${response.code()})"
+        val msg = formatHttpError(response.code(), "Authentication")
         _networkError.value = msg
         Result.failure(Exception(msg))
       }
     } catch (e: Exception) {
-      val msg = "Connection to ${ApiClient.getBaseUrl()} failed: ${e.localizedMessage ?: "Unknown error"}"
+      val msg = formatNetworkException(e, "Authentication")
       _networkError.value = msg
       Result.failure(e)
     } finally {
@@ -484,15 +267,17 @@ object RawihRepository {
     _isLoading.value = true
     _networkError.value = null
     try {
-      val response = ApiClient.service.register(RegisterRequestDto(email = email, password = pass, fullName = fullName))
+      val response = ApiClient.service.register(
+        RegisterRequestDto(email = email.trim(), password = pass, fullName = fullName.trim())
+      )
       if (response.isSuccessful && response.body() != null) {
         val authDto = response.body()!!
         ApiClient.setAuthToken(authDto.accessToken)
         val profile = UserProfile(
           email = authDto.user.email,
           name = authDto.user.fullName ?: fullName,
-          titleRole = "Isnad & Rijal Researcher",
-          institution = "Center for Classical Hadith Studies",
+          titleRole = "Academic Rijal & Isnad Researcher",
+          institution = "RawihGrading Research Platform",
           memberSinceHijri = authDto.user.memberSince,
           narratorsStudiedCount = authDto.user.narratorsStudiedCount,
           bookmarksCount = authDto.user.bookmarksCount,
@@ -503,12 +288,12 @@ object RawihRepository {
         _userProfile.value = profile
         Result.success(profile)
       } else {
-        val msg = "Registration failed (HTTP ${response.code()})"
+        val msg = formatHttpError(response.code(), "Registration")
         _networkError.value = msg
         Result.failure(Exception(msg))
       }
     } catch (e: Exception) {
-      val msg = "Connection error: ${e.localizedMessage ?: "Unknown error"}"
+      val msg = formatNetworkException(e, "Registration")
       _networkError.value = msg
       Result.failure(e)
     } finally {
@@ -518,35 +303,80 @@ object RawihRepository {
 
   fun logout() {
     ApiClient.setAuthToken(null)
-    _userProfile.update {
-      it.copy(
-        isLoggedIn = false,
-        name = "Researcher in Hadith Sciences",
-        email = null
-      )
-    }
+    _userProfile.value = UserProfile(
+      email = null,
+      name = "Unauthenticated Researcher",
+      titleRole = "Sign in to sync bookmarks & history",
+      institution = "RawihGrading Research Platform",
+      memberSinceHijri = "-",
+      narratorsStudiedCount = 0,
+      bookmarksCount = 0,
+      notesCount = 0,
+      isPreviewSession = false,
+      isLoggedIn = false
+    )
+    _searchHistory.value = emptyList()
+    _narrators.update { list -> list.map { it.copy(isBookmarked = false) } }
   }
 
   // -------------------------------------------------------------
   // Narrators & Multi-parameter Search Network Operations
   // -------------------------------------------------------------
-  suspend fun searchNarratorsApi(query: String): Result<List<Narrator>> = withContext(Dispatchers.IO) {
-    if (query.isBlank()) return@withContext Result.success(_narrators.value)
+  suspend fun fetchNarratorsFromApi(query: String? = null, tabaqah: String? = null): Result<List<Narrator>> = withContext(Dispatchers.IO) {
     _isLoading.value = true
     _networkError.value = null
     try {
-      val response = ApiClient.service.searchNarrators(query = query)
-      if (response.isSuccessful && response.body() != null) {
-        val candidates = response.body()!!.narratorCandidates
-        val mapped = candidates.map { mapApiNarrator(it) }
+      val response = ApiClient.service.listNarrators(query = query, tabaqah = tabaqah)
+      if (response.isSuccessful) {
+        val body = response.body().orEmpty()
+        val mapped = body.map { mapApiNarrator(it) }
+        _narrators.value = mapped
+        recalculateLibraryStats()
         Result.success(mapped)
       } else {
-        // HTTP error: fallback to local search without crashing
-        Result.success(_narrators.value)
+        val msg = formatHttpError(response.code(), "Loading narrators")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
       }
     } catch (e: Exception) {
-      _networkError.value = "Backend unreachable at ${ApiClient.getBaseUrl()} - using cached data"
-      Result.success(_narrators.value)
+      val msg = formatNetworkException(e, "Loading narrators")
+      _networkError.value = msg
+      Result.failure(e)
+    } finally {
+      _isLoading.value = false
+    }
+  }
+
+  suspend fun searchNarratorsApi(query: String): Result<List<Narrator>> = withContext(Dispatchers.IO) {
+    val cleanQuery = query.trim()
+    if (cleanQuery.isEmpty()) {
+      return@withContext fetchNarratorsFromApi()
+    }
+    _isLoading.value = true
+    _networkError.value = null
+    try {
+      val response = ApiClient.service.searchNarrators(query = cleanQuery)
+      if (response.isSuccessful && response.body() != null) {
+        val body = response.body()!!
+        val mapped = if (body.results.isNotEmpty()) {
+          body.results.map { searchResult ->
+            mapApiNarratorWithReferences(searchResult.narrator, searchResult.references)
+          }
+        } else {
+          body.narratorCandidates.map { mapApiNarrator(it) }
+        }
+        _narrators.value = mapped
+        recalculateLibraryStats()
+        Result.success(mapped)
+      } else {
+        val msg = formatHttpError(response.code(), "Narrator search")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkException(e, "Narrator search")
+      _networkError.value = msg
+      Result.failure(e)
     } finally {
       _isLoading.value = false
     }
@@ -554,10 +384,11 @@ object RawihRepository {
 
   suspend fun fetchBooksFromApi(): Result<List<IslamicBook>> = withContext(Dispatchers.IO) {
     _isLoading.value = true
+    _networkError.value = null
     try {
       val response = ApiClient.service.listBooks()
-      if (response.isSuccessful && response.body() != null) {
-        val apiBooks = response.body()!!
+      if (response.isSuccessful) {
+        val apiBooks = response.body().orEmpty()
         val mapped = apiBooks.map { b ->
           IslamicBook(
             id = b.id,
@@ -566,23 +397,26 @@ object RawihRepository {
             titleRomanUrdu = b.titleEnglish,
             authorArabic = b.authorArabic,
             authorEnglish = b.authorEnglish,
-            deathYearHijri = b.deathYearHijri,
+            deathYearHijri = b.authorDeathYearHijri ?: b.deathYearHijri ?: 0,
             totalVolumes = b.totalVolumes,
-            verifiedTextPdf = b.verifiedTextPdf,
+            verifiedTextPdf = b.verifiedTextPdf ?: b.isVerified,
             descriptionEnglish = b.description ?: "",
             descriptionArabic = b.description ?: "",
             descriptionRomanUrdu = b.description ?: ""
           )
         }
-        if (mapped.isNotEmpty()) {
-          _books.value = mapped
-        }
-        Result.success(_books.value)
+        _books.value = mapped
+        recalculateLibraryStats()
+        Result.success(mapped)
       } else {
-        Result.success(_books.value)
+        val msg = formatHttpError(response.code(), "Loading books")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
       }
     } catch (e: Exception) {
-      Result.success(_books.value)
+      val msg = formatNetworkException(e, "Loading books")
+      _networkError.value = msg
+      Result.failure(e)
     } finally {
       _isLoading.value = false
     }
@@ -591,18 +425,21 @@ object RawihRepository {
   // -------------------------------------------------------------
   // Bookmarks Network Operations
   // -------------------------------------------------------------
-  suspend fun refreshBookmarksFromApi() = withContext(Dispatchers.IO) {
+  suspend fun refreshBookmarksFromApi(): Result<Set<String>> = withContext(Dispatchers.IO) {
     try {
       val response = ApiClient.service.listBookmarks()
-      if (response.isSuccessful && response.body() != null) {
-        val bookmarkedIds = response.body()!!.map { it.narratorId }.toSet()
+      if (response.isSuccessful) {
+        val bookmarkedIds = response.body().orEmpty().map { it.narratorId }.toSet()
         _narrators.update { list ->
           list.map { it.copy(isBookmarked = bookmarkedIds.contains(it.id)) }
         }
         _userProfile.update { it.copy(bookmarksCount = bookmarkedIds.size) }
+        Result.success(bookmarkedIds)
+      } else {
+        Result.failure(Exception(formatHttpError(response.code(), "Fetching bookmarks")))
       }
-    } catch (_: Exception) {
-      // Retain local bookmark state
+    } catch (e: Exception) {
+      Result.failure(e)
     }
   }
 
@@ -610,18 +447,21 @@ object RawihRepository {
     val current = _narrators.value.find { it.id == narratorId } ?: return@withContext
     val willBeBookmarked = !current.isBookmarked
 
-    // Optimistic local update
     toggleBookmark(narratorId)
 
-    // Remote sync if logged in
     try {
-      if (willBeBookmarked) {
+      val response = if (willBeBookmarked) {
         ApiClient.service.addBookmark(BookmarkCreateDto(narratorId = narratorId))
       } else {
         ApiClient.service.removeBookmark(narratorId = narratorId)
       }
-    } catch (_: Exception) {
-      // Local optimistic state is preserved
+      if (!response.isSuccessful) {
+        // Revert optimistic update if server rejected it
+        toggleBookmark(narratorId)
+        _networkError.value = formatHttpError(response.code(), "Updating bookmark")
+      }
+    } catch (e: Exception) {
+      _networkError.value = formatNetworkException(e, "Updating bookmark")
     }
   }
 
@@ -642,39 +482,41 @@ object RawihRepository {
   // -------------------------------------------------------------
   // Search History Network Operations
   // -------------------------------------------------------------
-  suspend fun refreshSearchHistoryFromApi() = withContext(Dispatchers.IO) {
+  suspend fun refreshSearchHistoryFromApi(): Result<List<SearchHistoryItem>> = withContext(Dispatchers.IO) {
     try {
       val response = ApiClient.service.listSearchHistory()
-      if (response.isSuccessful && response.body() != null) {
-        val mapped = response.body()!!.map { item ->
+      if (response.isSuccessful) {
+        val mapped = response.body().orEmpty().map { item ->
           SearchHistoryItem(
             id = item.id,
             query = item.queryText,
-            timestamp = "Recent",
+            timestamp = "Synced",
             resultCount = item.resultsCount
           )
         }
-        if (mapped.isNotEmpty()) {
-          _searchHistory.value = mapped
-        }
+        _searchHistory.value = mapped
+        Result.success(mapped)
+      } else {
+        Result.failure(Exception(formatHttpError(response.code(), "Fetching search history")))
       }
-    } catch (_: Exception) {
-      // Retain local search history
+    } catch (e: Exception) {
+      Result.failure(e)
     }
   }
 
   suspend fun recordSearchHistoryApi(query: String, resultCount: Int) = withContext(Dispatchers.IO) {
+    if (query.isBlank()) return@withContext
     addSearchHistory(query, resultCount)
     try {
       ApiClient.service.recordSearchHistory(
         SearchHistoryCreateDto(
-          queryText = query,
+          queryText = query.trim(),
           queryLanguage = if (query.any { it in '\u0600'..'\u06FF' }) "ar" else "en",
           resultsCount = resultCount
         )
       )
     } catch (_: Exception) {
-      // Network call failed silently; local history saved
+      // Retain local session search entry if offline
     }
   }
 
@@ -682,21 +524,24 @@ object RawihRepository {
     if (query.isBlank()) return
     val newItem = SearchHistoryItem(
       id = "h_${System.currentTimeMillis()}",
-      query = query,
+      query = query.trim(),
       timestamp = "Just now",
       resultCount = resultCount
     )
     _searchHistory.update { existing ->
-      listOf(newItem) + existing.filterNot { it.query.equals(query, ignoreCase = true) }
+      listOf(newItem) + existing.filterNot { it.query.equals(query.trim(), ignoreCase = true) }
     }
   }
 
   suspend fun clearSearchHistoryApi() = withContext(Dispatchers.IO) {
     clearSearchHistory()
     try {
-      ApiClient.service.clearSearchHistory()
-    } catch (_: Exception) {
-      // Local history cleared
+      val response = ApiClient.service.clearSearchHistory()
+      if (!response.isSuccessful) {
+        _networkError.value = formatHttpError(response.code(), "Clearing search history")
+      }
+    } catch (e: Exception) {
+      _networkError.value = formatNetworkException(e, "Clearing search history")
     }
   }
 
@@ -705,7 +550,7 @@ object RawihRepository {
   }
 
   // -------------------------------------------------------------
-  // PDF Page Viewer Network Operations
+  // PDF Page Viewer Network Operations (No Fake Fallbacks)
   // -------------------------------------------------------------
   suspend fun fetchPdfPageView(bookId: String, volumeNumber: Int, pageNumber: Int): Result<PdfPageViewerData> = withContext(Dispatchers.IO) {
     _isLoading.value = true
@@ -727,15 +572,14 @@ object RawihRepository {
         _pdfViewerData.value = data
         Result.success(data)
       } else {
-        // Fallback simulated view for offline/local presentation
-        val fallback = getLocalPdfPageFallback(bookId, volumeNumber, pageNumber)
-        _pdfViewerData.value = fallback
-        Result.success(fallback)
+        val msg = formatHttpError(response.code(), "Loading PDF page $pageNumber")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
       }
     } catch (e: Exception) {
-      val fallback = getLocalPdfPageFallback(bookId, volumeNumber, pageNumber)
-      _pdfViewerData.value = fallback
-      Result.success(fallback)
+      val msg = formatNetworkException(e, "Loading PDF page $pageNumber")
+      _networkError.value = msg
+      Result.failure(e)
     } finally {
       _isLoading.value = false
     }
@@ -745,35 +589,47 @@ object RawihRepository {
     _pdfViewerData.value = null
   }
 
-  private fun getLocalPdfPageFallback(bookId: String, volumeNumber: Int, pageNumber: Int): PdfPageViewerData {
-    val book = _books.value.find { it.id == bookId || it.titleArabic.contains(bookId) } ?: _books.value.first()
-    return PdfPageViewerData(
-      bookId = book.id,
-      bookTitleArabic = book.titleArabic,
-      bookTitleEnglish = book.titleEnglish,
-      volumeNumber = volumeNumber,
-      pdfPageNumber = pageNumber,
-      printedPageNumber = pageNumber,
-      pageTextArabic = "الصفحة رقم $pageNumber من المجلد رقم $volumeNumber من كتاب ${book.titleArabic}.\nالنص المحقق: ووثقه الأئمة الكبار من علماء الجرح والتعديل وأثبتوا ضبطه وعدالته.",
-      pdfPageUrl = "${ApiClient.getBaseUrl()}static/books/${book.id}/vol_${volumeNumber}_p${pageNumber}.pdf"
-    )
-  }
-
   fun getNarratorById(id: String): Narrator? {
     return _narrators.value.find { it.id == id }
   }
 
   // -------------------------------------------------------------
-  // Gemini BYOK Network Operations
+  // Gemini BYOK Network Operations (Real Backend Calls Only)
   // -------------------------------------------------------------
   suspend fun connectGeminiApi(apiKey: String, model: String = "gemini-2.5-flash") = withContext(Dispatchers.IO) {
     val clean = apiKey.trim()
     if (clean.isEmpty()) return@withContext
     connectGemini(clean, model)
     try {
-      ApiClient.service.connectGeminiKey(GeminiConnectDto(apiKey = clean, modelName = model))
-    } catch (_: Exception) {
-      // Local BYOK config established
+      val response = ApiClient.service.connectGeminiKey(GeminiConnectDto(apiKey = clean, modelName = model))
+      if (response.isSuccessful && response.body() != null) {
+        val status = response.body()!!
+        _geminiConfig.update {
+          it.copy(
+            maskedKey = status.maskedKey ?: it.maskedKey,
+            isConnected = status.isConnected,
+            isVerified = status.isVerified,
+            selectedModel = status.selectedModel,
+            supportedModels = status.supportedModels.ifEmpty { it.supportedModels },
+            totalRequests = status.totalRequests,
+            estimatedTokens = status.totalTokens
+          )
+        }
+      } else {
+        _geminiConfig.update {
+          it.copy(
+            verificationStatus = "ERROR",
+            verificationMessage = formatHttpError(response.code(), "Connecting Gemini API key")
+          )
+        }
+      }
+    } catch (e: Exception) {
+      _geminiConfig.update {
+        it.copy(
+          verificationStatus = "ERROR",
+          verificationMessage = formatNetworkException(e, "Connecting Gemini API key")
+        )
+      }
     }
   }
 
@@ -795,10 +651,24 @@ object RawihRepository {
           )
         }
       } else {
-        verifyGemini()
+        _geminiConfig.update {
+          it.copy(
+            isVerifying = false,
+            isVerified = false,
+            verificationStatus = "ERROR",
+            verificationMessage = formatHttpError(response.code(), "Verifying Gemini API key")
+          )
+        }
       }
-    } catch (_: Exception) {
-      verifyGemini()
+    } catch (e: Exception) {
+      _geminiConfig.update {
+        it.copy(
+          isVerifying = false,
+          isVerified = false,
+          verificationStatus = "ERROR",
+          verificationMessage = formatNetworkException(e, "Verifying Gemini API key")
+        )
+      }
     }
   }
 
@@ -807,7 +677,7 @@ object RawihRepository {
     try {
       ApiClient.service.disconnectGeminiKey()
     } catch (_: Exception) {
-      // Disconnected locally
+      // Local key already wiped
     }
   }
 
@@ -823,7 +693,7 @@ object RawihRepository {
         isVerified = false,
         selectedModel = model,
         verificationStatus = "UNVERIFIED",
-        verificationMessage = "API key connected. Tap 'Verify Connection' to test."
+        verificationMessage = "API key connected. Verifying with backend..."
       )
     }
   }
@@ -843,47 +713,188 @@ object RawihRepository {
     }
   }
 
-  fun verifyGemini() {
-    val current = _geminiConfig.value
-    if (!current.isConnected || current.apiKey.isBlank()) return
+  suspend fun translateToEnglishApi(evaluation: Evaluation): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
+    try {
+      val response = ApiClient.service.translateEnglish(
+        GeminiTranslateReqDto(
+          arabicText = evaluation.statementArabic,
+          targetLanguage = "english",
+          contextNotes = "Scholar: ${evaluation.scholarNameEnglish}, Source: ${evaluation.bookTitleEnglish}"
+        )
+      )
+      if (response.isSuccessful && response.body() != null) {
+        val body = response.body()!!
+        recordAiRequest(45)
+        Result.success(
+          AiFeatureResult(
+            title = "English Translation • ${evaluation.scholarNameEnglish}",
+            originalArabicQuote = body.originalArabic,
+            aiContent = body.translatedText,
+            targetLanguage = "English",
+            modelUsed = body.modelUsed,
+            disclaimer = body.disclaimer
+          )
+        )
+      } else {
+        Result.failure(Exception(formatHttpError(response.code(), "English translation")))
+      }
+    } catch (e: Exception) {
+      Result.failure(Exception(formatNetworkException(e, "English translation")))
+    }
+  }
 
-    _geminiConfig.update { it.copy(isVerifying = true) }
+  suspend fun translateToRomanUrduApi(evaluation: Evaluation): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
+    try {
+      val response = ApiClient.service.translateRomanUrdu(
+        GeminiTranslateReqDto(
+          arabicText = evaluation.statementArabic,
+          targetLanguage = "roman_urdu",
+          contextNotes = "Scholar: ${evaluation.scholarNameEnglish}, Source: ${evaluation.bookTitleEnglish}"
+        )
+      )
+      if (response.isSuccessful && response.body() != null) {
+        val body = response.body()!!
+        recordAiRequest(45)
+        Result.success(
+          AiFeatureResult(
+            title = "Roman Urdu Translation • ${evaluation.scholarNameEnglish}",
+            originalArabicQuote = body.originalArabic,
+            aiContent = body.translatedText,
+            targetLanguage = "Roman Urdu",
+            modelUsed = body.modelUsed,
+            disclaimer = body.disclaimer
+          )
+        )
+      } else {
+        Result.failure(Exception(formatHttpError(response.code(), "Roman Urdu translation")))
+      }
+    } catch (e: Exception) {
+      Result.failure(Exception(formatNetworkException(e, "Roman Urdu translation")))
+    }
+  }
 
-    val key = current.apiKey
-    val isValidFormat = key.startsWith("AIzaSy") || key.length >= 20
-    val isQuotaExhausted = key.contains("quota", ignoreCase = true)
+  suspend fun explainTerminologyApi(termArabic: String, termEnglish: String): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
+    try {
+      val response = ApiClient.service.explainTerminology(
+        GeminiTerminologyReqDto(termArabic = termArabic, termEnglish = termEnglish)
+      )
+      if (response.isSuccessful && response.body() != null) {
+        val body = response.body()!!
+        recordAiRequest(60)
+        val formatted = buildString {
+          appendLine("Scholarly Level: ${body.scholarlyLevel}")
+          appendLine("English Definition: ${body.definitionEnglish}")
+          if (body.definitionRomanUrdu.isNotBlank()) {
+            appendLine("Roman Urdu: ${body.definitionRomanUrdu}")
+          }
+          if (body.typicalApplication.isNotBlank()) {
+            appendLine("Application: ${body.typicalApplication}")
+          }
+          if (body.classicalSourcesCited.isNotEmpty()) {
+            append("Classical Sources: ${body.classicalSourcesCited.joinToString(", ")}")
+          }
+        }
+        Result.success(
+          AiFeatureResult(
+            title = "Terminology Analysis • $termArabic ($termEnglish)",
+            originalArabicQuote = body.termArabic,
+            aiContent = formatted,
+            targetLanguage = "Academic English & Roman Urdu",
+            modelUsed = body.modelUsed,
+            disclaimer = body.disclaimer
+          )
+        )
+      } else {
+        Result.failure(Exception(formatHttpError(response.code(), "Terminology analysis")))
+      }
+    } catch (e: Exception) {
+      Result.failure(Exception(formatNetworkException(e, "Terminology analysis")))
+    }
+  }
 
-    if (isQuotaExhausted) {
-      _geminiConfig.update {
-        it.copy(
-          isVerifying = false,
-          isVerified = false,
-          verificationStatus = "QUOTA_EXHAUSTED",
-          verificationMessage = "Gemini API quota exhausted. Notice: Google AI Pro consumer subscriptions do not provide Gemini Developer API credits.",
-          totalRequests = it.totalRequests + 1
+  suspend fun explainPassageApi(evaluation: Evaluation): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
+    try {
+      val response = ApiClient.service.explainPassage(
+        GeminiPassageExplainReqDto(
+          passageArabic = evaluation.statementArabic,
+          scholarName = evaluation.scholarNameEnglish,
+          bookTitle = evaluation.bookTitleEnglish,
+          volume = evaluation.volume,
+          page = evaluation.page
+        )
+      )
+      if (response.isSuccessful && response.body() != null) {
+        val body = response.body()!!
+        recordAiRequest(80)
+        val formatted = buildString {
+          if (body.historicalContext.isNotBlank()) {
+            appendLine("Historical Context:")
+            appendLine(body.historicalContext)
+            appendLine()
+          }
+          appendLine("Detailed Explanation:")
+          append(body.detailedExplanation)
+        }
+        Result.success(
+          AiFeatureResult(
+            title = "Passage Explanation • ${evaluation.scholarNameEnglish}",
+            originalArabicQuote = body.verbatimPassageArabic,
+            aiContent = formatted,
+            targetLanguage = "Scholarly English",
+            modelUsed = body.modelUsed,
+            disclaimer = body.disclaimer
+          )
+        )
+      } else {
+        Result.failure(Exception(formatHttpError(response.code(), "Passage explanation")))
+      }
+    } catch (e: Exception) {
+      Result.failure(Exception(formatNetworkException(e, "Passage explanation")))
+    }
+  }
+
+  suspend fun structureEvidenceApi(narrator: Narrator): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
+    if (narrator.evaluations.isEmpty()) {
+      return@withContext Result.failure(
+        Exception("INSUFFICIENT VERIFIED EVIDENCE: No retrieved scholarly statements exist for ${narrator.nameEnglish}.")
+      )
+    }
+    try {
+      val passages = narrator.evaluations.map { ev ->
+        mapOf(
+          "scholar_name" to ev.scholarNameEnglish,
+          "verdict_type" to ev.type.name,
+          "passage_arabic" to ev.statementArabic,
+          "book_title" to ev.bookTitleEnglish,
+          "volume" to ev.volume.toString(),
+          "page" to ev.page.toString()
         )
       }
-    } else if (isValidFormat) {
-      _geminiConfig.update {
-        it.copy(
-          isVerifying = false,
-          isVerified = true,
-          verificationStatus = "VERIFIED",
-          verificationMessage = "Gemini connection verified and ready. Model: ${it.selectedModel}",
-          totalRequests = it.totalRequests + 1,
-          estimatedTokens = it.estimatedTokens + 20
+      val response = ApiClient.service.structureEvidence(
+        GeminiStructuredEvidenceReqDto(
+          narratorNameArabic = narrator.nameArabic,
+          narratorNameEnglish = narrator.nameEnglish,
+          retrievedPassages = passages
         )
-      }
-    } else {
-      _geminiConfig.update {
-        it.copy(
-          isVerifying = false,
-          isVerified = false,
-          verificationStatus = "INVALID_KEY",
-          verificationMessage = "The provided Gemini API key appears invalid or unrecognized. Please check Google AI Studio.",
-          totalRequests = it.totalRequests + 1
+      )
+      if (response.isSuccessful && response.body() != null) {
+        val body = response.body()!!
+        recordAiRequest(120)
+        Result.success(
+          AiFeatureResult(
+            title = "Structured Evidence Synthesis • ${narrator.nameEnglish}",
+            originalArabicQuote = narrator.nameArabic,
+            aiContent = body.synthesisSummary,
+            targetLanguage = "Structured Academic Summary",
+            modelUsed = body.modelUsed,
+            disclaimer = body.disclaimer
+          )
         )
+      } else {
+        Result.failure(Exception(formatHttpError(response.code(), "Structured evidence synthesis")))
       }
+    } catch (e: Exception) {
+      Result.failure(Exception(formatNetworkException(e, "Structured evidence synthesis")))
     }
   }
 
@@ -896,47 +907,87 @@ object RawihRepository {
     }
   }
 
+  // -------------------------------------------------------------
+  // DTO -> Domain Mappers (Preserves Individual Opinions Without Single Grade Fabrication)
+  // -------------------------------------------------------------
   private fun mapApiNarrator(api: ApiNarrator): Narrator {
+    val rawStatements = api.statements.ifEmpty { api.evaluations }
+    val mappedEvals = rawStatements.map { ev ->
+      val firstCit = ev.citations.firstOrNull()
+      Evaluation(
+        id = ev.id,
+        scholarNameArabic = ev.scholarNameArabic,
+        scholarNameEnglish = ev.scholarNameEnglish,
+        type = when (ev.verdictType.uppercase()) {
+          "CRITICISM", "JARH" -> EvaluationType.CRITICISM
+          "NEUTRAL", "DISPUTED" -> EvaluationType.NEUTRAL
+          else -> EvaluationType.PRAISE
+        },
+        statementArabic = ev.statementArabic,
+        statementEnglish = ev.statementEnglish ?: "",
+        statementRomanUrdu = ev.statementRomanUrdu ?: "",
+        bookTitleArabic = firstCit?.bookId ?: "",
+        bookTitleEnglish = firstCit?.bookId ?: "Indexed Classical Source",
+        volume = firstCit?.volumeNumber ?: 1,
+        page = firstCit?.printedPageNumber ?: firstCit?.pdfPageNumber ?: 1,
+        verificationStatus = when ((firstCit?.verificationStatus ?: ev.verificationStatus)?.uppercase()) {
+          "VERIFIED", "VERIFIED_SOURCE" -> SourceVerificationStatus.VERIFIED_SOURCE
+          "NEEDS_REVIEW", "PENDING_REVIEW" -> SourceVerificationStatus.NEEDS_REVIEW
+          else -> SourceVerificationStatus.UNVERIFIED_SOURCE
+        }
+      )
+    }
+
     return Narrator(
       id = api.id,
       nameArabic = api.nameArabic,
       nameEnglish = api.nameEnglish,
+      canonicalName = api.nameEnglish,
       kunya = api.kunyaArabic ?: api.kunyaEnglish ?: "",
+      nasab = api.nasabArabic ?: "",
+      alternativeNames = api.aliases.map { it.aliasArabic },
       generation = api.generation ?: "Classical Narrator",
-      generationArabic = api.generation ?: "من رواة الحديث الأثبات",
-      overallGradeArabic = api.overallGradeArabic ?: "ثقة ثبت",
-      overallGradeEnglish = api.overallGradeEnglish ?: "Thiqah Thabt",
-      overallGradeRomanUrdu = "Thiqah Thabt",
+      generationArabic = api.generation ?: "راوٍ في كتب التراجم",
+      overallGradeArabic = api.overallGradeArabic ?: "تُراجع أقوال النقاد تفصيلاً",
+      overallGradeEnglish = api.overallGradeEnglish ?: "See Individual Scholarly Assessments",
+      overallGradeRomanUrdu = api.overallGradeEnglish ?: "Aimma ke aqwal dekhein",
       deathYearHijri = api.deathYearHijri,
-      biographyEnglish = api.biography ?: "Classical narrator of Hadith recorded in canonical dictionaries.",
-      biographyArabic = api.biography ?: "راوٍ من الرواة المعتمدين في كتب الجرح والتعديل.",
-      biographyRomanUrdu = "Kutub-e-Rijal ke mashhoor o mustanad rawi.",
+      biographyEnglish = api.biography ?: "No biographical summary recorded in database.",
+      biographyArabic = api.biography ?: "لم يُسجل ملخص ترجمة إضافي في قاعدة البيانات.",
+      biographyRomanUrdu = api.biography ?: "Database me izafi tarjuma darj nahi.",
       isBookmarked = false,
-      evaluations = api.evaluations.map { ev ->
-        val firstCit = ev.citations.firstOrNull()
-        Evaluation(
-          id = ev.id,
-          scholarNameArabic = ev.scholarNameArabic,
-          scholarNameEnglish = ev.scholarNameEnglish,
-          type = when (ev.verdictType.uppercase()) {
-            "CRITICISM" -> EvaluationType.CRITICISM
-            "NEUTRAL" -> EvaluationType.NEUTRAL
-            else -> EvaluationType.PRAISE
-          },
-          statementArabic = ev.statementArabic,
-          statementEnglish = ev.statementEnglish ?: "",
-          statementRomanUrdu = ev.statementRomanUrdu ?: "",
-          bookTitleArabic = "تهذيب التهذيب",
-          bookTitleEnglish = firstCit?.bookId ?: "Tahdhib al-Tahdhib",
-          volume = firstCit?.volumeNumber ?: 1,
-          page = firstCit?.printedPageNumber ?: firstCit?.pdfPageNumber ?: 1,
-          verificationStatus = when (firstCit?.verificationStatus?.uppercase()) {
-            "UNVERIFIED" -> SourceVerificationStatus.UNVERIFIED_SOURCE
-            "NEEDS_REVIEW" -> SourceVerificationStatus.NEEDS_REVIEW
-            else -> SourceVerificationStatus.VERIFIED_SOURCE
-          }
-        )
-      }
+      evaluations = mappedEvals
     )
+  }
+
+  private fun mapApiNarratorWithReferences(
+    api: ApiNarrator,
+    references: List<ApiBookReferenceItem>
+  ): Narrator {
+    val base = mapApiNarrator(api)
+    if (base.evaluations.isNotEmpty() || references.isEmpty()) {
+      return base
+    }
+    val refEvals = references.mapIndexed { index, ref ->
+      Evaluation(
+        id = "${api.id}_ref_$index",
+        scholarNameArabic = ref.scholarNameArabic ?: "مؤلف المصدر",
+        scholarNameEnglish = ref.scholarNameEnglish ?: "Source Author",
+        type = when (ref.verdictType?.uppercase()) {
+          "CRITICISM", "JARH" -> EvaluationType.CRITICISM
+          "NEUTRAL", "DISPUTED" -> EvaluationType.NEUTRAL
+          else -> EvaluationType.PRAISE
+        },
+        statementArabic = ref.originalArabicPassage,
+        statementEnglish = ref.highlightedSnippet,
+        statementRomanUrdu = "",
+        bookTitleArabic = ref.bookTitleArabic,
+        bookTitleEnglish = ref.bookTitleEnglish,
+        volume = ref.volumeNumber,
+        page = ref.printedPageNumber ?: ref.pdfPageNumber,
+        verificationStatus = SourceVerificationStatus.VERIFIED_SOURCE
+      )
+    }
+    return base.copy(evaluations = refEvals)
   }
 }

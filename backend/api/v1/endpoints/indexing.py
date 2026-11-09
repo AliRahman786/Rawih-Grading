@@ -1,10 +1,23 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, File, HTTPException, Query, UploadFile, status
-from sqlalchemy.orm import Session
+from backend.api.fastapi_compat import APIRouter, Depends, HTTPException, Query, status
+try:
+    from fastapi import File, UploadFile
+except ImportError:
+    File = lambda *a, **kw: None
+    UploadFile = object
 
-from backend.database import get_db
-from backend.models.index_job import IndexJob
+try:
+    from sqlalchemy.orm import Session
+    from backend.database import get_db
+    from backend.models.index_job import IndexJob
+except ImportError:
+    Session = None
+    get_db = lambda: None
+    IndexJob = None
+
+from backend.api.v1.endpoints.auth import require_admin
 from backend.schemas.index_job import IndexDashboardResponse, IndexJobRead
+from backend.schemas.user import UserProfileResponse
 from backend.services.indexing_pipeline import BookIndexingPipeline
 
 router = APIRouter()
@@ -17,6 +30,7 @@ router = APIRouter()
     description="Provides real-time statistics on book indexing pipelines, active jobs, page counts, and recent logs."
 )
 def get_indexing_dashboard(
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """
@@ -35,6 +49,7 @@ def list_indexing_jobs(
     status_filter: Optional[str] = Query(None, alias="status", description="Filter by 'pending', 'processing', 'completed', 'failed'"),
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     query = db.query(IndexJob)
@@ -51,6 +66,7 @@ def list_indexing_jobs(
 )
 def get_indexing_job_details(
     job_id: str,
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     job = db.query(IndexJob).filter(IndexJob.id == job_id).first()
@@ -71,6 +87,7 @@ def get_indexing_job_details(
 async def retry_indexing_job(
     job_id: str,
     file: UploadFile = File(..., description="Original volume PDF file"),
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """

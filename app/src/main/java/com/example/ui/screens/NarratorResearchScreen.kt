@@ -197,23 +197,57 @@ fun NarratorResearchScreen(
         onGenerationFilterChange = onGenerationFilterChange
       )
 
-      LazyColumn(
-        modifier = Modifier
-          .fillMaxWidth()
-          .weight(1f),
-        verticalArrangement = Arrangement.spacedBy(10.dp)
-      ) {
-        items(narrators, key = { it.id }) { narrator ->
-          NarratorListItem(
-            narrator = narrator,
-            isSelected = false,
-            language = language,
-            onClick = {
-              onNarratorSelected(narrator.id)
-              phoneDetailNarratorId = narrator.id
-            },
-            onToggleBookmark = { onToggleBookmark(narrator.id) }
-          )
+      if (narrators.isEmpty()) {
+        Card(
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("search_empty_results_card"),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          shape = RoundedCornerShape(12.dp),
+          border = CardDefaults.outlinedCardBorder()
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Text(
+              text = if (language == Language.ARABIC) "لا توجد نتائج مطابقة" else "No Narrator Records Found",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              color = ElegantGold
+            )
+            Text(
+              text = if (language == Language.ARABIC)
+                "أدخل اسم الراوي بالعربية أو الإنجليزية واضغط بحث للاستعلام من الخادم."
+              else
+                "Enter a narrator name in Arabic, English, or Roman Urdu and submit to query the backend.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          }
+        }
+      } else {
+        LazyColumn(
+          modifier = Modifier
+            .fillMaxWidth()
+            .weight(1f),
+          verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+          items(narrators, key = { it.id }) { narrator ->
+            NarratorListItem(
+              narrator = narrator,
+              isSelected = false,
+              language = language,
+              onClick = {
+                onNarratorSelected(narrator.id)
+                phoneDetailNarratorId = narrator.id
+              },
+              onToggleBookmark = { onToggleBookmark(narrator.id) }
+            )
+          }
         }
       }
     }

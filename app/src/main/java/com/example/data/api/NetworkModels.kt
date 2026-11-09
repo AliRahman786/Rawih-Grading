@@ -5,185 +5,292 @@ import com.squareup.moshi.JsonClass
 
 @JsonClass(generateAdapter = true)
 data class ApiUser(
-  @Json(name = "id") val id: String,
-  @Json(name = "email") val email: String,
-  @Json(name = "full_name") val fullName: String?,
-  @Json(name = "role") val role: String,
-  @Json(name = "is_active") val isActive: Boolean = true,
-  @Json(name = "member_since") val memberSince: String = "1445 AH",
-  @Json(name = "narrators_studied_count") val narratorsStudiedCount: Int = 0,
-  @Json(name = "bookmarks_count") val bookmarksCount: Int = 0,
-  @Json(name = "notes_count") val notesCount: Int = 0
+  @param:Json(name = "id") val id: String,
+  @param:Json(name = "email") val email: String,
+  @param:Json(name = "full_name") val fullName: String? = null,
+  @param:Json(name = "role") val role: String = "researcher",
+  @param:Json(name = "is_active") val isActive: Boolean = true,
+  @param:Json(name = "member_since") val memberSince: String = "1445 AH",
+  @param:Json(name = "narrators_studied_count") val narratorsStudiedCount: Int = 0,
+  @param:Json(name = "bookmarks_count") val bookmarksCount: Int = 0,
+  @param:Json(name = "notes_count") val notesCount: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
 data class AuthTokenDto(
-  @Json(name = "access_token") val accessToken: String,
-  @Json(name = "token_type") val tokenType: String = "bearer",
-  @Json(name = "user") val user: ApiUser
+  @param:Json(name = "access_token") val accessToken: String,
+  @param:Json(name = "token_type") val tokenType: String = "bearer",
+  @param:Json(name = "user") val user: ApiUser
 )
 
 @JsonClass(generateAdapter = true)
 data class LoginRequestDto(
-  @Json(name = "email") val email: String,
-  @Json(name = "password") val password: String
+  @param:Json(name = "email") val email: String,
+  @param:Json(name = "password") val password: String
 )
 
 @JsonClass(generateAdapter = true)
 data class RegisterRequestDto(
-  @Json(name = "email") val email: String,
-  @Json(name = "password") val password: String,
-  @Json(name = "full_name") val fullName: String?,
-  @Json(name = "role") val role: String? = "researcher"
+  @param:Json(name = "email") val email: String,
+  @param:Json(name = "password") val password: String,
+  @param:Json(name = "full_name") val fullName: String? = null,
+  @param:Json(name = "role") val role: String? = "researcher"
 )
 
 @JsonClass(generateAdapter = true)
 data class ApiCitation(
-  @Json(name = "id") val id: String?,
-  @Json(name = "book_id") val bookId: String,
-  @Json(name = "volume_number") val volumeNumber: Int,
-  @Json(name = "printed_page_number") val printedPageNumber: Int?,
-  @Json(name = "pdf_page_number") val pdfPageNumber: Int,
-  @Json(name = "arabic_passage") val arabicPassage: String,
-  @Json(name = "verification_status") val verificationStatus: String? = "UNVERIFIED",
-  @Json(name = "pdf_page_url") val pdfPageUrl: String? = null
+  @param:Json(name = "id") val id: String? = null,
+  @param:Json(name = "book_id") val bookId: String = "",
+  @param:Json(name = "volume_number") val volumeNumber: Int = 1,
+  @param:Json(name = "printed_page_number") val printedPageNumber: Int? = null,
+  @param:Json(name = "pdf_page_number") val pdfPageNumber: Int = 1,
+  @param:Json(name = "arabic_passage") val arabicPassage: String = "",
+  @param:Json(name = "verification_status") val verificationStatus: String? = "UNVERIFIED",
+  @param:Json(name = "pdf_page_url") val pdfPageUrl: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class ApiEvaluation(
-  @Json(name = "id") val id: String,
-  @Json(name = "scholar_name_arabic") val scholarNameArabic: String,
-  @Json(name = "scholar_name_english") val scholarNameEnglish: String,
-  @Json(name = "verdict_type") val verdictType: String,
-  @Json(name = "grade_term_arabic") val gradeTermArabic: String,
-  @Json(name = "grade_term_english") val gradeTermEnglish: String,
-  @Json(name = "statement_arabic") val statementArabic: String,
-  @Json(name = "statement_english") val statementEnglish: String?,
-  @Json(name = "statement_roman_urdu") val statementRomanUrdu: String?,
-  @Json(name = "citations") val citations: List<ApiCitation> = emptyList()
+  @param:Json(name = "id") val id: String,
+  @param:Json(name = "scholar_name_arabic") val scholarNameArabic: String,
+  @param:Json(name = "scholar_name_english") val scholarNameEnglish: String,
+  @param:Json(name = "verdict_type") val verdictType: String,
+  @param:Json(name = "grade_term_arabic") val gradeTermArabic: String = "",
+  @param:Json(name = "grade_term_english") val gradeTermEnglish: String = "",
+  @param:Json(name = "attribution_type") val attributionType: String? = "DIRECT_STATEMENT",
+  @param:Json(name = "verification_status") val verificationStatus: String? = "pending_review",
+  @param:Json(name = "statement_arabic") val statementArabic: String,
+  @param:Json(name = "statement_english") val statementEnglish: String? = null,
+  @param:Json(name = "statement_roman_urdu") val statementRomanUrdu: String? = null,
+  @param:Json(name = "citations") val citations: List<ApiCitation> = emptyList()
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiNarratorAlias(
+  @param:Json(name = "id") val id: String = "",
+  @param:Json(name = "alias_arabic") val aliasArabic: String,
+  @param:Json(name = "alias_english") val aliasEnglish: String? = null,
+  @param:Json(name = "alias_type") val aliasType: String = "alternative_name"
 )
 
 @JsonClass(generateAdapter = true)
 data class ApiNarrator(
-  @Json(name = "id") val id: String,
-  @Json(name = "canonical_name_arabic") val nameArabic: String,
-  @Json(name = "canonical_name_english") val nameEnglish: String,
-  @Json(name = "kunya_arabic") val kunyaArabic: String?,
-  @Json(name = "kunya_english") val kunyaEnglish: String?,
-  @Json(name = "tabaqah") val generation: String?,
-  @Json(name = "death_year_hijri") val deathYearHijri: Int?,
-  @Json(name = "biography_summary") val biography: String?,
-  @Json(name = "overall_grade_arabic") val overallGradeArabic: String? = "ثقة ثبت",
-  @Json(name = "overall_grade_english") val overallGradeEnglish: String? = "Thiqah Thabt",
-  @Json(name = "evaluations") val evaluations: List<ApiEvaluation> = emptyList()
+  @param:Json(name = "id") val id: String,
+  @param:Json(name = "canonical_name_arabic") val nameArabic: String,
+  @param:Json(name = "canonical_name_english") val nameEnglish: String,
+  @param:Json(name = "kunya_arabic") val kunyaArabic: String? = null,
+  @param:Json(name = "kunya_english") val kunyaEnglish: String? = null,
+  @param:Json(name = "nasab_arabic") val nasabArabic: String? = null,
+  @param:Json(name = "tabaqah") val generation: String? = null,
+  @param:Json(name = "death_year_hijri") val deathYearHijri: Int? = null,
+  @param:Json(name = "biography_summary") val biography: String? = null,
+  @param:Json(name = "overall_grade_arabic") val overallGradeArabic: String? = null,
+  @param:Json(name = "overall_grade_english") val overallGradeEnglish: String? = null,
+  @param:Json(name = "aliases") val aliases: List<ApiNarratorAlias> = emptyList(),
+  @param:Json(name = "statements") val statements: List<ApiEvaluation> = emptyList(),
+  @param:Json(name = "evaluations") val evaluations: List<ApiEvaluation> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
 data class ApiBook(
-  @Json(name = "id") val id: String,
-  @Json(name = "title_arabic") val titleArabic: String,
-  @Json(name = "title_english") val titleEnglish: String,
-  @Json(name = "author_arabic") val authorArabic: String,
-  @Json(name = "author_english") val authorEnglish: String,
-  @Json(name = "death_year_hijri") val deathYearHijri: Int,
-  @Json(name = "total_volumes") val totalVolumes: Int,
-  @Json(name = "verified_text_pdf") val verifiedTextPdf: Boolean,
-  @Json(name = "description") val description: String?
+  @param:Json(name = "id") val id: String,
+  @param:Json(name = "title_arabic") val titleArabic: String,
+  @param:Json(name = "title_english") val titleEnglish: String,
+  @param:Json(name = "author_arabic") val authorArabic: String,
+  @param:Json(name = "author_english") val authorEnglish: String,
+  @param:Json(name = "author_death_year_hijri") val authorDeathYearHijri: Int? = null,
+  @param:Json(name = "death_year_hijri") val deathYearHijri: Int? = null,
+  @param:Json(name = "total_volumes") val totalVolumes: Int = 1,
+  @param:Json(name = "is_verified") val isVerified: Boolean = false,
+  @param:Json(name = "verified_text_pdf") val verifiedTextPdf: Boolean? = null,
+  @param:Json(name = "description") val description: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class ApiBookmark(
-  @Json(name = "id") val id: String,
-  @Json(name = "narrator_id") val narratorId: String,
-  @Json(name = "narrator_name_arabic") val narratorNameArabic: String?,
-  @Json(name = "narrator_name_english") val narratorNameEnglish: String?,
-  @Json(name = "custom_notes") val customNotes: String?
+  @param:Json(name = "id") val id: String,
+  @param:Json(name = "narrator_id") val narratorId: String,
+  @param:Json(name = "narrator_name_arabic") val narratorNameArabic: String? = null,
+  @param:Json(name = "narrator_name_english") val narratorNameEnglish: String? = null,
+  @param:Json(name = "custom_notes") val customNotes: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class BookmarkCreateDto(
-  @Json(name = "narrator_id") val narratorId: String,
-  @Json(name = "custom_notes") val customNotes: String? = null
+  @param:Json(name = "narrator_id") val narratorId: String,
+  @param:Json(name = "custom_notes") val customNotes: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class ApiSearchHistoryItem(
-  @Json(name = "id") val id: String,
-  @Json(name = "query_text") val queryText: String,
-  @Json(name = "query_language") val queryLanguage: String,
-  @Json(name = "results_count") val resultsCount: Int
+  @param:Json(name = "id") val id: String,
+  @param:Json(name = "query_text") val queryText: String,
+  @param:Json(name = "query_language") val queryLanguage: String = "ar",
+  @param:Json(name = "results_count") val resultsCount: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
 data class SearchHistoryCreateDto(
-  @Json(name = "query_text") val queryText: String,
-  @Json(name = "query_language") val queryLanguage: String = "ar",
-  @Json(name = "results_count") val resultsCount: Int = 0
+  @param:Json(name = "query_text") val queryText: String,
+  @param:Json(name = "query_language") val queryLanguage: String = "ar",
+  @param:Json(name = "results_count") val resultsCount: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiBookReferenceItem(
+  @param:Json(name = "page_id") val pageId: String = "",
+  @param:Json(name = "book_id") val bookId: String = "",
+  @param:Json(name = "book_title_arabic") val bookTitleArabic: String = "",
+  @param:Json(name = "book_title_english") val bookTitleEnglish: String = "",
+  @param:Json(name = "volume_id") val volumeId: String = "",
+  @param:Json(name = "volume_number") val volumeNumber: Int = 1,
+  @param:Json(name = "pdf_page_number") val pdfPageNumber: Int = 1,
+  @param:Json(name = "printed_page_number") val printedPageNumber: Int? = null,
+  @param:Json(name = "original_arabic_passage") val originalArabicPassage: String = "",
+  @param:Json(name = "highlighted_snippet") val highlightedSnippet: String = "",
+  @param:Json(name = "relevance_score") val relevanceScore: Double = 1.0,
+  @param:Json(name = "match_type") val matchType: String = "EXACT_PHRASE",
+  @param:Json(name = "scholar_name_arabic") val scholarNameArabic: String? = null,
+  @param:Json(name = "scholar_name_english") val scholarNameEnglish: String? = null,
+  @param:Json(name = "verdict_type") val verdictType: String? = null,
+  @param:Json(name = "grade_term_arabic") val gradeTermArabic: String? = null,
+  @param:Json(name = "grade_term_english") val gradeTermEnglish: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiNarratorSearchResult(
+  @param:Json(name = "narrator") val narrator: ApiNarrator,
+  @param:Json(name = "confidence_score") val confidenceScore: Double = 1.0,
+  @param:Json(name = "matched_term") val matchedTerm: String = "",
+  @param:Json(name = "matched_type") val matchedType: String = "EXACT_CANONICAL",
+  @param:Json(name = "references_count") val referencesCount: Int = 0,
+  @param:Json(name = "references") val references: List<ApiBookReferenceItem> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
 data class ApiSearchResponse(
-  @Json(name = "query") val query: String,
-  @Json(name = "total_matches") val totalMatches: Int,
-  @Json(name = "page") val page: Int,
-  @Json(name = "page_size") val pageSize: Int,
-  @Json(name = "narrator_candidates") val narratorCandidates: List<ApiNarrator> = emptyList()
+  @param:Json(name = "query") val query: String,
+  @param:Json(name = "total_narrators_matched") val totalNarratorsMatched: Int = 0,
+  @param:Json(name = "total_references_found") val totalReferencesFound: Int = 0,
+  @param:Json(name = "total_matches") val totalMatches: Int = 0,
+  @param:Json(name = "page") val page: Int = 1,
+  @param:Json(name = "limit") val limit: Int = 20,
+  @param:Json(name = "page_size") val pageSize: Int = 20,
+  @param:Json(name = "results") val results: List<ApiNarratorSearchResult> = emptyList(),
+  @param:Json(name = "narrator_candidates") val narratorCandidates: List<ApiNarrator> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
 data class ApiPdfPageView(
-  @Json(name = "book_id") val bookId: String,
-  @Json(name = "book_title_arabic") val bookTitleArabic: String,
-  @Json(name = "book_title_english") val bookTitleEnglish: String,
-  @Json(name = "volume_number") val volumeNumber: Int,
-  @Json(name = "pdf_page_number") val pdfPageNumber: Int,
-  @Json(name = "printed_page_number") val printedPageNumber: Int?,
-  @Json(name = "page_text_arabic") val pageTextArabic: String,
-  @Json(name = "pdf_page_url") val pdfPageUrl: String
+  @param:Json(name = "book_id") val bookId: String,
+  @param:Json(name = "book_title_arabic") val bookTitleArabic: String,
+  @param:Json(name = "book_title_english") val bookTitleEnglish: String,
+  @param:Json(name = "volume_number") val volumeNumber: Int,
+  @param:Json(name = "pdf_page_number") val pdfPageNumber: Int,
+  @param:Json(name = "printed_page_number") val printedPageNumber: Int? = null,
+  @param:Json(name = "page_text_arabic") val pageTextArabic: String,
+  @param:Json(name = "pdf_page_url") val pdfPageUrl: String
 )
 
 @JsonClass(generateAdapter = true)
 data class GeminiConnectDto(
-  @Json(name = "api_key") val apiKey: String,
-  @Json(name = "model_name") val modelName: String? = "gemini-2.5-flash"
+  @param:Json(name = "api_key") val apiKey: String,
+  @param:Json(name = "model_name") val modelName: String? = "gemini-2.5-flash"
 )
 
 @JsonClass(generateAdapter = true)
 data class GeminiModelSelectDto(
-  @Json(name = "model_name") val modelName: String
+  @param:Json(name = "model_name") val modelName: String
 )
 
 @JsonClass(generateAdapter = true)
 data class GeminiStatusDto(
-  @Json(name = "is_connected") val isConnected: Boolean,
-  @Json(name = "is_verified") val isVerified: Boolean,
-  @Json(name = "masked_key") val maskedKey: String?,
-  @Json(name = "selected_model") val selectedModel: String,
-  @Json(name = "supported_models") val supportedModels: List<String>,
-  @Json(name = "total_requests") val totalRequests: Int,
-  @Json(name = "total_tokens") val totalTokens: Int
+  @param:Json(name = "is_connected") val isConnected: Boolean,
+  @param:Json(name = "is_verified") val isVerified: Boolean,
+  @param:Json(name = "masked_key") val maskedKey: String? = null,
+  @param:Json(name = "selected_model") val selectedModel: String,
+  @param:Json(name = "supported_models") val supportedModels: List<String> = emptyList(),
+  @param:Json(name = "total_requests") val totalRequests: Int = 0,
+  @param:Json(name = "total_tokens") val totalTokens: Int = 0
 )
 
 @JsonClass(generateAdapter = true)
 data class GeminiVerifyDto(
-  @Json(name = "success") val success: Boolean,
-  @Json(name = "status") val status: String,
-  @Json(name = "message") val message: String,
-  @Json(name = "model_used") val modelUsed: String? = null
+  @param:Json(name = "success") val success: Boolean,
+  @param:Json(name = "status") val status: String,
+  @param:Json(name = "message") val message: String,
+  @param:Json(name = "model_used") val modelUsed: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class GeminiTranslateReqDto(
-  @Json(name = "arabic_text") val arabicText: String,
-  @Json(name = "target_language") val targetLanguage: String = "english",
-  @Json(name = "context_notes") val contextNotes: String? = null
+  @param:Json(name = "arabic_text") val arabicText: String,
+  @param:Json(name = "target_language") val targetLanguage: String = "english",
+  @param:Json(name = "context_notes") val contextNotes: String? = null
 )
 
 @JsonClass(generateAdapter = true)
 data class GeminiTranslateResDto(
-  @Json(name = "original_arabic") val originalArabic: String,
-  @Json(name = "translated_text") val translatedText: String,
-  @Json(name = "target_language") val targetLanguage: String,
-  @Json(name = "model_used") val modelUsed: String,
-  @Json(name = "ai_boundary_disclaimer") val disclaimer: String
+  @param:Json(name = "original_arabic") val originalArabic: String,
+  @param:Json(name = "translated_text") val translatedText: String,
+  @param:Json(name = "target_language") val targetLanguage: String,
+  @param:Json(name = "model_used") val modelUsed: String,
+  @param:Json(name = "ai_boundary_disclaimer") val disclaimer: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiTerminologyReqDto(
+  @param:Json(name = "term_arabic") val termArabic: String,
+  @param:Json(name = "term_english") val termEnglish: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiTerminologyResDto(
+  @param:Json(name = "term_arabic") val termArabic: String,
+  @param:Json(name = "scholarly_level") val scholarlyLevel: String,
+  @param:Json(name = "definition_english") val definitionEnglish: String,
+  @param:Json(name = "definition_roman_urdu") val definitionRomanUrdu: String,
+  @param:Json(name = "typical_application") val typicalApplication: String,
+  @param:Json(name = "classical_sources_cited") val classicalSourcesCited: List<String> = emptyList(),
+  @param:Json(name = "model_used") val modelUsed: String,
+  @param:Json(name = "ai_boundary_disclaimer") val disclaimer: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiPassageExplainReqDto(
+  @param:Json(name = "passage_arabic") val passageArabic: String,
+  @param:Json(name = "scholar_name") val scholarName: String,
+  @param:Json(name = "book_title") val bookTitle: String,
+  @param:Json(name = "volume") val volume: Int? = null,
+  @param:Json(name = "page") val page: Int? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiPassageExplainResDto(
+  @param:Json(name = "verbatim_passage_arabic") val verbatimPassageArabic: String,
+  @param:Json(name = "scholar_attribution") val scholarAttribution: String,
+  @param:Json(name = "source_reference") val sourceReference: String,
+  @param:Json(name = "historical_context") val historicalContext: String,
+  @param:Json(name = "detailed_explanation") val detailedExplanation: String,
+  @param:Json(name = "model_used") val modelUsed: String,
+  @param:Json(name = "ai_boundary_disclaimer") val disclaimer: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiStructuredEvidenceReqDto(
+  @param:Json(name = "narrator_name_arabic") val narratorNameArabic: String,
+  @param:Json(name = "narrator_name_english") val narratorNameEnglish: String,
+  @param:Json(name = "retrieved_passages") val retrievedPassages: List<Map<String, String>>
+)
+
+@JsonClass(generateAdapter = true)
+data class GeminiStructuredEvidenceResDto(
+  @param:Json(name = "narrator_name") val narratorName: String,
+  @param:Json(name = "total_sources_analyzed") val totalSourcesAnalyzed: Int,
+  @param:Json(name = "praise_evidence") val praiseEvidence: List<Map<String, String>> = emptyList(),
+  @param:Json(name = "criticism_evidence") val criticismEvidence: List<Map<String, String>> = emptyList(),
+  @param:Json(name = "neutral_evidence") val neutralEvidence: List<Map<String, String>> = emptyList(),
+  @param:Json(name = "synthesis_summary") val synthesisSummary: String,
+  @param:Json(name = "model_used") val modelUsed: String,
+  @param:Json(name = "ai_boundary_disclaimer") val disclaimer: String = ""
 )

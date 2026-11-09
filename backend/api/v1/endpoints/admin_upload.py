@@ -26,14 +26,19 @@ except ImportError:
                 setattr(self, k, v)
     Book = BookPage = BookVolume = _DummyModel
 
+from backend.api.v1.endpoints.auth import require_admin
 from backend.schemas.pdf_upload import (
     PdfUploadMetadata,
     PdfUploadResponse,
     PdfValidationReport,
 )
+from backend.schemas.user import UserProfileResponse
 from backend.services.pdf_validator import PdfValidationService
+from backend.services.storage_service import StorageService, sanitize_pdf_filename
 
 router = APIRouter()
+
+MAX_PDF_UPLOAD_BYTES = 50 * 1024 * 1024  # 50 MB maximum PDF upload limit
 
 
 def slugify(text: str) -> str:
@@ -45,28 +50,45 @@ def slugify(text: str) -> str:
     return slug[:100] if slug else f"book-{uuid.uuid4().hex[:8]}"
 
 
-@router.post(
-    "/validate",
-    response_model=PdfValidationReport,
-    summary="Validate Arabic PDF Without Saving",
-    description="Inspects an uploaded PDF, checking Arabic text density, encoding issues, and page quality without persisting records."
-)
-async def validate_pdf_dry_run(
-    file: UploadFile = File(..., description="Text-based Arabic Islamic reference PDF")
-):
+def _validate_upload_security(file: UploadFile, content: bytes) -> str:
     """
-    Validates an uploaded PDF and returns the complete quality and diagnostics report.
-    Status can be ACCEPTED, PARTIALLY_ACCEPTED, or REJECTED.
+    Enforces MIME type, filename sanitization, non-empty content, and maximum upload size limits.
     """
-    # 1. Validate MIME type
     if file.content_type not in ["application/pdf", "application/x-pdf", "application/octet-stream"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid file content type '{file.content_type}'. Must be a valid PDF document."
         )
+    if not content:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded PDF file is empty."
+        )
+    if len(content) > MAX_PDF_UPLOAD_BYTES:
+        raise HTTPException(
+            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+            detail=f"PDF file exceeds maximum allowed size of {MAX_PDF_UPLOAD_BYTES // (1024 * 1024)} MB."
+        )
+    return sanitize_pdf_filename(getattr(file, "filename", None))
 
+
+@router.post(
+    "/validate",
+    response_model=PdfValidationReport,
+    summary="Validate Arabic PDF Without Saving (Admin Only)",
+    description="Inspects an uploaded PDF, checking Arabic text density, encoding issues, and page quality without persisting records."
+)
+async def validate_pdf_dry_run(
+    file: UploadFile = File(..., description="Text-based Arabic Islamic reference PDF"),
+    current_admin: UserProfileResponse = Depends(require_admin)
+):
+    """
+    Validates an uploaded PDF and returns the complete quality and diagnostics report.
+    Status can be ACCEPTED, PARTIALLY_ACCEPTED, or REJECTED.
+    """
     content = await file.read()
-    report, _ = PdfValidationService.validate_and_extract(content, filename=file.filename or "upload.pdf")
+    safe_filename = _validate_upload_security(file, content)
+    report, _ = PdfValidationService.validate_and_extract(content, filename=safe_filename)
     return report
 
 
@@ -94,24 +116,20 @@ async def upload_and_process_pdf(
     description: Optional[str] = Form(None),
     # PDF File
     file: UploadFile = File(...),
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """
-    Uploads a classical Islamic PDF volume, extracts text page-by-page, and indexes pages into PostgreSQL.
+    Uploads a classical Islamic PDF volume, stores the raw PDF via StorageService (GCS or local adapter),
+    extracts text page-by-page, and indexes pages into PostgreSQL.
     Rejects PDFs with status 'REJECTED' with 422 Unprocessable Entity.
     """
-    # 1. MIME type validation
-    if file.content_type not in ["application/pdf", "application/x-pdf", "application/octet-stream"]:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=f"Invalid file format: '{file.content_type}'. Only PDF files are supported."
-        )
-
     pdf_bytes = await file.read()
+    safe_filename = _validate_upload_security(file, pdf_bytes)
 
     # 2. Extract and validate
-    report, extracted_pages = PdfValidationService.validate_and_extract(
-        pdf_bytes, filename=file.filename or "book.pdf"
+    report, _ = PdfValidationService.validate_and_extract(
+        pdf_bytes, filename=safe_filename
     )
 
     # 3. Reject invalid/image-only PDFs
@@ -152,7 +170,6 @@ async def upload_and_process_pdf(
         db.add(book)
         db.flush()
     else:
-        # Update metadata if newer information provided
         if editor and not book.editor:
             book.editor = editor
         if publisher and not book.publisher:
@@ -182,14 +199,23 @@ async def upload_and_process_pdf(
             detail=f"Duplicate PDF detected: File with SHA-256 '{report.sha256_hash}' is already indexed."
         )
 
-    # 6. Create BookVolume record
+    # 6. Upload raw PDF to Google Cloud Storage (or local storage adapter)
+    stored_meta = StorageService.upload_pdf_volume(
+        book_id=book.id,
+        volume_number=volume_number,
+        pdf_bytes=pdf_bytes,
+        original_filename=safe_filename,
+        processing_status="STORED",
+    )
+
+    # 7. Create BookVolume record
     volume = BookVolume(
         id=str(uuid.uuid4()),
         book_id=book.id,
         volume_number=volume_number,
         volume_title=f"Volume {volume_number}",
         total_pages=report.total_pages,
-        pdf_storage_path=f"gs://rawih-books/{book.id}/vol_{volume_number}.pdf",
+        pdf_storage_path=stored_meta.storage_uri,
         file_size_bytes=report.file_size_bytes,
         pdf_sha256=report.sha256_hash,
     )
@@ -197,7 +223,7 @@ async def upload_and_process_pdf(
     db.commit()
     db.refresh(volume)
 
-    # 7. Execute BookIndexingPipeline (stores searchable text, quality score, and IndexJob tracking)
+    # 8. Execute BookIndexingPipeline (stores searchable text, quality score, and IndexJob tracking)
     from backend.services.indexing_pipeline import BookIndexingPipeline
     job = BookIndexingPipeline.index_book_volume(
         db=db,
@@ -205,12 +231,13 @@ async def upload_and_process_pdf(
         volume_id=volume.id,
         pdf_bytes=pdf_bytes,
     )
+    StorageService.update_processing_status(book.id, volume_number, "INDEXED")
 
     db.refresh(book)
     db.refresh(volume)
 
     status_message = (
-        f"PDF successfully verified and indexed ({report.status}). "
+        f"PDF successfully verified, stored ({stored_meta.storage_backend}), and indexed ({report.status}). "
         f"{job.pages_processed} pages stored with normalized searchable text and quality tracking."
     )
 

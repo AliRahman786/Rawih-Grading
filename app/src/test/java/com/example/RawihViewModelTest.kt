@@ -1,41 +1,92 @@
 package com.example
 
-import com.example.model.Language
-import com.example.model.NavDestination
-import com.example.model.ThemeMode
+import com.example.data.RawihRepository
+import com.example.data.api.ApiClient
+import com.example.model.*
 import com.example.viewmodel.MainViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
 import org.junit.Test
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class RawihViewModelTest {
 
   private lateinit var viewModel: MainViewModel
+  private val testDispatcher = UnconfinedTestDispatcher()
 
   @Before
   fun setUp() {
+    Dispatchers.setMain(testDispatcher)
+    RawihRepository.resetStateForTesting()
+    ApiClient.resetToDefaultBaseUrl()
+    ApiClient.setAuthToken(null)
     viewModel = MainViewModel()
   }
 
+  @After
+  fun tearDown() {
+    Dispatchers.resetMain()
+  }
+
   @Test
-  fun testInitialState_hasNarratorsAndBooksAndHomeTab() {
+  fun testProductionRepository_hasNoHardcodedDemoDataByDefault() {
     val state = viewModel.uiState.value
-    assertTrue("Narrators list should not be empty", state.allNarrators.isNotEmpty())
-    assertTrue("Books list should not be empty", state.books.isNotEmpty())
+    assertTrue("Production repository must start with empty narrators list until synced from backend", state.allNarrators.isEmpty())
+    assertTrue("Production repository must start with empty books list until synced from backend", state.books.isEmpty())
+    assertTrue("Production repository must start with empty search history", state.searchHistory.isEmpty())
     assertEquals(NavDestination.HOME, state.currentTab)
     assertEquals(ThemeMode.DARK, state.themeMode)
-    assertTrue("Library stats should have verified books", state.libraryStats.canonicalBooksCount > 0)
+    assertEquals(0, state.libraryStats.canonicalBooksCount)
+  }
+
+  @Test
+  fun testApiBaseUrlValidation_enforcesHttpsAndRejectsLocalhostInProduction() {
+    // Production mode must accept valid HTTPS domain
+    val validProd = ApiClient.validateBaseUrl("https://api.rawihgrading.org", enforceProductionRules = true)
+    assertTrue("HTTPS domain must pass production validation", validProd.isSuccess)
+    assertEquals("https://api.rawihgrading.org/", validProd.getOrNull())
+
+    // Production mode must reject HTTP
+    val httpInProd = ApiClient.validateBaseUrl("http://api.rawihgrading.org", enforceProductionRules = true)
+    assertTrue("HTTP URL must be rejected in production", httpInProd.isFailure)
+
+    // Production mode must reject emulator loopback 10.0.2.2 and localhost
+    val loopbackInProd = ApiClient.validateBaseUrl("https://10.0.2.2:8000", enforceProductionRules = true)
+    assertTrue("10.0.2.2 must be rejected in production", loopbackInProd.isFailure)
+
+    val localhostInProd = ApiClient.validateBaseUrl("https://localhost:8000", enforceProductionRules = true)
+    assertTrue("localhost must be rejected in production", localhostInProd.isFailure)
+
+    // Development mode allows configurable LAN / emulator addresses
+    val devUrl = ApiClient.validateBaseUrl("http://192.168.1.50:8000", enforceProductionRules = false)
+    assertTrue("LAN HTTP address should be allowed in development mode", devUrl.isSuccess)
+    assertEquals("http://192.168.1.50:8000/", devUrl.getOrNull())
+  }
+
+  @Test
+  fun testUnauthorizedCallback_clearsSessionAndSetsErrorBanner() {
+    ApiClient.setAuthToken("token_valid_123")
+    ApiClient.onUnauthorizedCallback?.invoke()
+
+    val state = viewModel.uiState.value
+    assertEquals(false, state.userProfile?.isLoggedIn)
+    assertNotNull("Network error banner should be populated on 401 session expiry", state.networkError)
+    assertTrue(state.networkError!!.contains("401"))
   }
 
   @Test
   fun testLanguageSwitching_andRtlSupport() {
-    // Switch to Arabic
     viewModel.setLanguage(Language.ARABIC)
     val arabicState = viewModel.uiState.value
     assertEquals(Language.ARABIC, arabicState.currentLanguage)
     assertTrue("Arabic must have RTL layout enabled", arabicState.currentLanguage.isRtl)
 
-    // Switch to Roman Urdu
     viewModel.setLanguage(Language.ROMAN_URDU)
     val urduState = viewModel.uiState.value
     assertEquals(Language.ROMAN_URDU, urduState.currentLanguage)
@@ -43,35 +94,34 @@ class RawihViewModelTest {
   }
 
   @Test
-  fun testSearchFiltering_andHistory() {
-    // Search for "Malik"
-    viewModel.submitSearch("Malik")
+  fun testSearchFiltering_andBookmarkToggleWithSyncedData() {
+    val syncedNarrators = listOf(
+      Narrator(
+        id = "n_malik",
+        nameArabic = "مالك بن أنس",
+        nameEnglish = "Malik ibn Anas",
+        kunya = "أبو عبد الله",
+        generation = "Tabi' al-Tabi'in",
+        generationArabic = "أتباع التابعين",
+        overallGradeArabic = "ثقة ثبت",
+        overallGradeEnglish = "Thiqah Thabt",
+        overallGradeRomanUrdu = "Thiqah Thabt",
+        deathYearHijri = 179,
+        biographyEnglish = "Imam of Medina.",
+        biographyArabic = "إمام دار الهجرة.",
+        biographyRomanUrdu = "Imam Dar al-Hijrah.",
+        isBookmarked = false,
+        evaluations = emptyList()
+      )
+    )
+    RawihRepository.resetStateForTesting(narrators = syncedNarrators)
+
+    viewModel.updateSearchQuery("Malik")
     val state = viewModel.uiState.value
-    assertTrue("Should find Malik ibn Anas", state.filteredNarrators.any { it.nameEnglish.contains("Malik") })
-    assertTrue("Search history should contain recent search", state.searchHistory.any { it.query == "Malik" })
+    assertEquals(1, state.filteredNarrators.size)
+    assertEquals("n_malik", state.filteredNarrators.first().id)
 
-    // Clear search
-    viewModel.updateSearchQuery("")
-    assertEquals(state.allNarrators.size, viewModel.uiState.value.filteredNarrators.size)
-  }
-
-  @Test
-  fun testBookmarkToggle() {
-    val initialBookmarks = viewModel.uiState.value.bookmarkedNarrators.size
-    val firstNarratorId = viewModel.uiState.value.allNarrators.first().id
-    val initialStatus = viewModel.uiState.value.allNarrators.first().isBookmarked
-
-    viewModel.toggleBookmark(firstNarratorId)
-    val updatedStatus = viewModel.uiState.value.allNarrators.first().isBookmarked
-    assertNotEquals(initialStatus, updatedStatus)
-  }
-
-  @Test
-  fun testThemeModeSwitching() {
-    viewModel.setThemeMode(ThemeMode.LIGHT)
-    assertEquals(ThemeMode.LIGHT, viewModel.uiState.value.themeMode)
-
-    viewModel.setThemeMode(ThemeMode.DARK)
-    assertEquals(ThemeMode.DARK, viewModel.uiState.value.themeMode)
+    viewModel.toggleBookmark("n_malik")
+    assertTrue("Narrator should be bookmarked after toggle", viewModel.uiState.value.allNarrators.first().isBookmarked)
   }
 }

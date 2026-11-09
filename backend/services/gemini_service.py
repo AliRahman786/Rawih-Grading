@@ -1,11 +1,16 @@
+import base64
+import hashlib
+import hmac
 import json
 import logging
+import os
 import re
 import time
 import urllib.request
 import urllib.error
-from typing import Dict, List, Optional, Any, Tuple
+from typing import Dict, List, Optional, Any
 
+from backend.config import get_settings
 from backend.schemas.gemini import (
     GeminiStatusResponse,
     GeminiVerifyResponse,
@@ -51,18 +56,65 @@ def mask_api_key(key: Optional[str]) -> Optional[str]:
     return f"{clean[:6]}...{clean[-4:]}"
 
 
+def _derive_keystream(secret_bytes: bytes, salt: bytes, length: int) -> bytes:
+    """
+    Derives a cryptographic keystream of `length` bytes using PBKDF2-HMAC-SHA256.
+    """
+    return hashlib.pbkdf2_hmac("sha256", secret_bytes, salt, 50_000, dklen=max(32, length))[:length]
+
+
+def encrypt_user_api_key(plaintext_key: str, session_id: str) -> str:
+    """
+    Encrypts a user's Gemini API key with a random 16-byte nonce, server SECRET_KEY,
+    session-bound context, and an HMAC-SHA256 integrity tag so plaintext keys are never
+    stored directly in memory or session state.
+    """
+    settings = get_settings()
+    master = f"{settings.SECRET_KEY}:{session_id}".encode("utf-8")
+    nonce = os.urandom(16)
+    raw = plaintext_key.encode("utf-8")
+    stream = _derive_keystream(master, nonce, len(raw))
+    ciphertext = bytes(a ^ b for a, b in zip(raw, stream))
+    mac = hmac.new(master, nonce + ciphertext, hashlib.sha256).digest()
+    blob = nonce + mac + ciphertext
+    return base64.urlsafe_b64encode(blob).decode("ascii")
+
+
+def decrypt_user_api_key(encrypted_token: str, session_id: str) -> str:
+    """
+    Verifies the HMAC-SHA256 integrity tag and decrypts the user's Gemini API key.
+    """
+    settings = get_settings()
+    master = f"{settings.SECRET_KEY}:{session_id}".encode("utf-8")
+    blob = base64.urlsafe_b64decode(encrypted_token.encode("ascii"))
+    if len(blob) <= 48:
+        raise ValueError("Corrupted encrypted API key payload.")
+    nonce = blob[:16]
+    mac = blob[16:48]
+    ciphertext = blob[48:]
+    expected_mac = hmac.new(master, nonce + ciphertext, hashlib.sha256).digest()
+    if not hmac.compare_digest(mac, expected_mac):
+        raise ValueError("API key integrity verification failed (session mismatch or tampering).")
+    stream = _derive_keystream(master, nonce, len(ciphertext))
+    raw = bytes(a ^ b for a, b in zip(ciphertext, stream))
+    return raw.decode("utf-8")
+
+
 class GeminiSession:
     """
-    Represents an isolated user session storing Bring-Your-Own-Key (BYOK) state securely.
+    Represents an isolated per-user session storing Bring-Your-Own-Key (BYOK) state with
+    authenticated encryption at rest.
     """
-    def __init__(self, session_id: str = "default"):
-        self.session_id: str = session_id
-        self.api_key: Optional[str] = None
+    def __init__(self, session_id: str):
+        if not session_id or not session_id.strip():
+            raise ValueError("A valid user-scoped session_id is required.")
+        self.session_id: str = session_id.strip()
+        self._encrypted_api_key: Optional[str] = None
         self.selected_model: str = DEFAULT_MODEL
         self.is_verified: bool = False
         self.last_verification_status: str = "NOT_CONFIGURED"
         self.last_verification_message: str = "No API key configured."
-        
+
         # Application-level usage tracking
         self.total_requests: int = 0
         self.successful_requests: int = 0
@@ -78,27 +130,52 @@ class GeminiSession:
             "structured_evidence": 0
         }
 
+    @property
+    def api_key(self) -> Optional[str]:
+        if not self._encrypted_api_key:
+            return None
+        return decrypt_user_api_key(self._encrypted_api_key, self.session_id)
+
+    @api_key.setter
+    def api_key(self, value: Optional[str]) -> None:
+        if value is None:
+            self._encrypted_api_key = None
+        else:
+            self._encrypted_api_key = encrypt_user_api_key(value, self.session_id)
+
 
 class GeminiIntegrationService:
     """
     Backend service managing user-provided Gemini API keys and scholarly AI operations.
+    Strictly isolates sessions by user/session ID and passes the API key via the
+    'x-goog-api-key' HTTP header rather than the URL query string.
     """
     _sessions: Dict[str, GeminiSession] = {}
     _mock_transport: Optional[Any] = None  # Hook for deterministic testing
 
     @classmethod
-    def get_session(cls, session_id: str = "default") -> GeminiSession:
-        if session_id not in cls._sessions:
-            cls._sessions[session_id] = GeminiSession(session_id)
-        return cls._sessions[session_id]
+    def _validate_session_id(cls, session_id: str) -> str:
+        clean_id = (session_id or "").strip()
+        if not clean_id or clean_id.lower() == "default":
+            raise ValueError(
+                "Shared 'default' Gemini session is prohibited. Provide an authenticated user-scoped session ID."
+            )
+        return clean_id
 
     @classmethod
-    def connect(cls, api_key: str, model_name: Optional[str] = None, session_id: str = "default") -> GeminiStatusResponse:
+    def get_session(cls, session_id: str) -> GeminiSession:
+        clean_id = cls._validate_session_id(session_id)
+        if clean_id not in cls._sessions:
+            cls._sessions[clean_id] = GeminiSession(clean_id)
+        return cls._sessions[clean_id]
+
+    @classmethod
+    def connect(cls, api_key: str, model_name: Optional[str] = None, session_id: str = "") -> GeminiStatusResponse:
         """
-        Connects a user-provided API key to the session.
-        Never logs or returns the raw API key.
+        Connects a user-provided API key to the user's isolated session.
+        Encrypts the key in memory and never logs or returns the raw API key.
         """
-        clean_key = api_key.strip()
+        clean_key = (api_key or "").strip()
         if not clean_key:
             raise ValueError("API key cannot be empty.")
 
@@ -112,27 +189,27 @@ class GeminiIntegrationService:
             if model_name in SUPPORTED_MODELS:
                 sess.selected_model = model_name
             else:
-                logger.warning(f"Unsupported model '{model_name}', falling back to {DEFAULT_MODEL}")
+                logger.warning("Unsupported model '%s', falling back to %s", model_name, DEFAULT_MODEL)
                 sess.selected_model = DEFAULT_MODEL
 
-        logger.info(f"Connected Gemini BYOK for session '{session_id}' with key: {mask_api_key(clean_key)}")
-        return cls.get_status(session_id)
+        logger.info("Connected Gemini BYOK for session '%s' with masked key: %s", sess.session_id, mask_api_key(clean_key))
+        return cls.get_status(sess.session_id)
 
     @classmethod
-    def disconnect(cls, session_id: str = "default") -> GeminiStatusResponse:
+    def disconnect(cls, session_id: str) -> GeminiStatusResponse:
         """
-        Disconnects and securely wipes the user's API key from memory.
+        Disconnects and securely wipes the user's encrypted API key from memory.
         """
         sess = cls.get_session(session_id)
         sess.api_key = None
         sess.is_verified = False
         sess.last_verification_status = "NOT_CONFIGURED"
         sess.last_verification_message = "Key disconnected."
-        logger.info(f"Disconnected Gemini BYOK for session '{session_id}'.")
-        return cls.get_status(session_id)
+        logger.info("Disconnected Gemini BYOK for session '%s'.", sess.session_id)
+        return cls.get_status(sess.session_id)
 
     @classmethod
-    def select_model(cls, model_name: str, session_id: str = "default") -> GeminiStatusResponse:
+    def select_model(cls, model_name: str, session_id: str) -> GeminiStatusResponse:
         """
         Updates the active Gemini model for the user's session.
         """
@@ -140,15 +217,16 @@ class GeminiIntegrationService:
             raise ValueError(f"Model '{model_name}' is not supported. Choose from: {SUPPORTED_MODELS}")
         sess = cls.get_session(session_id)
         sess.selected_model = model_name
-        return cls.get_status(session_id)
+        return cls.get_status(sess.session_id)
 
     @classmethod
-    def get_status(cls, session_id: str = "default") -> GeminiStatusResponse:
+    def get_status(cls, session_id: str) -> GeminiStatusResponse:
         sess = cls.get_session(session_id)
+        decrypted = sess.api_key
         return GeminiStatusResponse(
-            is_connected=(sess.api_key is not None),
+            is_connected=(decrypted is not None),
             is_verified=sess.is_verified,
-            masked_key=mask_api_key(sess.api_key),
+            masked_key=mask_api_key(decrypted),
             selected_model=sess.selected_model,
             supported_models=SUPPORTED_MODELS,
             total_requests=sess.total_requests,
@@ -156,7 +234,7 @@ class GeminiIntegrationService:
         )
 
     @classmethod
-    def get_usage(cls, session_id: str = "default") -> GeminiUsageStats:
+    def get_usage(cls, session_id: str) -> GeminiUsageStats:
         sess = cls.get_session(session_id)
         return GeminiUsageStats(
             total_requests=sess.total_requests,
@@ -168,12 +246,14 @@ class GeminiIntegrationService:
         )
 
     @classmethod
-    def verify_connection(cls, session_id: str = "default") -> GeminiVerifyResponse:
+    def verify_connection(cls, session_id: str) -> GeminiVerifyResponse:
         """
-        Sends a minimal verification prompt to Gemini to confirm API key validity and active quota.
+        Sends a minimal verification prompt to Gemini using the 'x-goog-api-key' header
+        to confirm API key validity and active quota.
         """
         sess = cls.get_session(session_id)
-        if not sess.api_key:
+        decrypted_key = sess.api_key
+        if not decrypted_key:
             return GeminiVerifyResponse(
                 success=False,
                 status="NOT_CONFIGURED",
@@ -186,7 +266,7 @@ class GeminiIntegrationService:
 
         # Handle Mock Transport (unit tests / offline test harness)
         if cls._mock_transport is not None:
-            res = cls._mock_transport("verify", sess.api_key, sess.selected_model)
+            res = cls._mock_transport("verify", decrypted_key, sess.selected_model)
             sess.is_verified = res.success
             sess.last_verification_status = res.status
             sess.last_verification_message = res.message
@@ -196,8 +276,8 @@ class GeminiIntegrationService:
                 sess.failed_requests += 1
             return res
 
-        # Production REST call to Gemini
-        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{sess.selected_model}:generateContent?key={sess.api_key}"
+        # Production REST call to Gemini — API key passed in x-goog-api-key header, NEVER in URL
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{sess.selected_model}:generateContent"
         payload = {
             "contents": [{
                 "parts": [{"text": "Ping: Verify RawihGrading backend connectivity. Respond with 'OK'."}]
@@ -212,7 +292,10 @@ class GeminiIntegrationService:
             req = urllib.request.Request(
                 endpoint,
                 data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": decrypted_key,
+                },
                 method="POST"
             )
             with urllib.request.urlopen(req, timeout=12) as response:
@@ -288,10 +371,11 @@ class GeminiIntegrationService:
     def _execute_prompt(cls, prompt: str, session_id: str, op_name: str) -> str:
         """
         Internal executor for all scholarly prompts. Enforces key presence, tracks usage,
-        and ensures model boundaries.
+        passes the API key in 'x-goog-api-key' header, and ensures model boundaries.
         """
         sess = cls.get_session(session_id)
-        if not sess.api_key:
+        decrypted_key = sess.api_key
+        if not decrypted_key:
             raise ValueError("No Gemini API key connected. Please provide your API key in Settings.")
 
         sess.total_requests += 1
@@ -301,12 +385,12 @@ class GeminiIntegrationService:
         sess.estimated_prompt_tokens += prompt_est
 
         if cls._mock_transport is not None:
-            res_text = cls._mock_transport(op_name, sess.api_key, sess.selected_model, prompt=prompt)
+            res_text = cls._mock_transport(op_name, decrypted_key, sess.selected_model, prompt=prompt)
             sess.successful_requests += 1
             sess.estimated_completion_tokens += len(res_text.split()) * 2
             return res_text
 
-        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{sess.selected_model}:generateContent?key={sess.api_key}"
+        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{sess.selected_model}:generateContent"
         payload = {
             "contents": [
                 {
@@ -325,7 +409,10 @@ class GeminiIntegrationService:
             req = urllib.request.Request(
                 endpoint,
                 data=json.dumps(payload).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
+                headers={
+                    "Content-Type": "application/json",
+                    "x-goog-api-key": decrypted_key,
+                },
                 method="POST"
             )
             with urllib.request.urlopen(req, timeout=30) as response:
@@ -359,7 +446,7 @@ class GeminiIntegrationService:
         cls,
         arabic_text: str,
         context_notes: Optional[str] = None,
-        session_id: str = "default"
+        session_id: str = ""
     ) -> GeminiTranslationResponse:
         sess = cls.get_session(session_id)
         notes = context_notes or "Classical Jarh wa Ta'dil assessment"
@@ -369,7 +456,7 @@ class GeminiIntegrationService:
             f"Context: {notes}\n"
             f"Provide ONLY the academic English translation. Do not add introductory chit-chat."
         )
-        translated = cls._execute_prompt(prompt, session_id, "translation_english")
+        translated = cls._execute_prompt(prompt, sess.session_id, "translation_english")
         return GeminiTranslationResponse(
             original_arabic=arabic_text,
             translated_text=translated,
@@ -385,7 +472,7 @@ class GeminiIntegrationService:
         cls,
         arabic_text: str,
         context_notes: Optional[str] = None,
-        session_id: str = "default"
+        session_id: str = ""
     ) -> GeminiTranslationResponse:
         sess = cls.get_session(session_id)
         notes = context_notes or "Classical Jarh wa Ta'dil assessment"
@@ -396,7 +483,7 @@ class GeminiIntegrationService:
             f"Context: {notes}\n"
             f"Provide ONLY the Roman Urdu translation. Do not add introductory chit-chat."
         )
-        translated = cls._execute_prompt(prompt, session_id, "translation_roman_urdu")
+        translated = cls._execute_prompt(prompt, sess.session_id, "translation_roman_urdu")
         return GeminiTranslationResponse(
             original_arabic=arabic_text,
             translated_text=translated,
@@ -412,7 +499,7 @@ class GeminiIntegrationService:
         cls,
         term_arabic: str,
         term_english: Optional[str] = None,
-        session_id: str = "default"
+        session_id: str = ""
     ) -> GeminiTerminologyResponse:
         sess = cls.get_session(session_id)
         en_label = term_english or ""
@@ -425,9 +512,8 @@ class GeminiIntegrationService:
             "- 'typical_application': how classical critics (Ibn Ma\\'in, Ahmad, Al-Dhahabi) applied this term\n"
             "- 'classical_sources': list of 2-3 classical terminology works (e.g. 'Taqrib al-Tahdhib by Ibn Hajar', 'Al-Raf\\' wa al-Takmil by al-Laknawi')"
         )
-        raw_json = cls._execute_prompt(prompt, session_id, "terminology_explanation")
+        raw_json = cls._execute_prompt(prompt, sess.session_id, "terminology_explanation")
 
-        # Parse JSON or fallback safely
         parsed = {}
         try:
             cleaned = re.sub(r"^```(?:json)?|```$", "", raw_json.strip(), flags=re.MULTILINE).strip()
@@ -462,7 +548,7 @@ class GeminiIntegrationService:
         book_title: str,
         volume: Optional[int] = None,
         page: Optional[int] = None,
-        session_id: str = "default"
+        session_id: str = ""
     ) -> GeminiPassageExplanationResponse:
         sess = cls.get_session(session_id)
         ref_str = f"{book_title}" + (f", Vol {volume}" if volume else "") + (f", Page {page}" if page else "")
@@ -476,7 +562,7 @@ class GeminiIntegrationService:
             f"- 'historical_context': Brief context of the scholar's methodology\n"
             f"- 'detailed_explanation': Academic breakdown of the wording, any specific chains or rulings mentioned"
         )
-        raw_json = cls._execute_prompt(prompt, session_id, "passage_explanation")
+        raw_json = cls._execute_prompt(prompt, sess.session_id, "passage_explanation")
 
         parsed = {}
         try:
@@ -506,7 +592,7 @@ class GeminiIntegrationService:
         narrator_name_arabic: str,
         narrator_name_english: str,
         retrieved_passages: List[Dict[str, Any]],
-        session_id: str = "default"
+        session_id: str = ""
     ) -> GeminiStructuredEvidenceResponse:
         sess = cls.get_session(session_id)
         if not retrieved_passages:
@@ -536,7 +622,7 @@ class GeminiIntegrationService:
             "- 'neutral_evidence': list of objects with 'scholar', 'verbatim_quote', 'commentary'"
         )
 
-        raw_json = cls._execute_prompt(prompt, session_id, "structured_evidence")
+        raw_json = cls._execute_prompt(prompt, sess.session_id, "structured_evidence")
 
         parsed = {}
         try:

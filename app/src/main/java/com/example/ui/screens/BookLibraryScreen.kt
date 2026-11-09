@@ -98,6 +98,42 @@ fun BookLibraryScreen(
       )
     }
 
+    if (books.isEmpty()) {
+      item {
+        Card(
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("library_empty_card"),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          shape = RoundedCornerShape(14.dp),
+          border = CardDefaults.outlinedCardBorder()
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(24.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Text(
+              text = if (language == Language.ARABIC) "لم يتم العثور على كتب مفهرسة" else "No Indexed Books Available",
+              style = MaterialTheme.typography.titleMedium,
+              fontWeight = FontWeight.Bold,
+              color = ElegantGold
+            )
+            Text(
+              text = if (language == Language.ARABIC)
+                "يرجى التأكد من اتصال التطبيق بخادم RawihGrading أو رفع الكتب عبر حساب المشرف."
+              else
+                "Connect to the RawihGrading FastAPI server in Settings or upload verified Arabic PDFs via an Administrator account.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          }
+        }
+      }
+    }
+
     items(books, key = { it.id }) { book ->
       IslamicBookCard(book = book, language = language)
     }

@@ -1,6 +1,9 @@
 import hashlib
+import hmac
+import os
+import secrets
 import uuid
-from typing import Optional
+from typing import Dict, Optional
 from backend.api.fastapi_compat import APIRouter, Depends, HTTPException, Header, status
 
 try:
@@ -23,82 +26,211 @@ from backend.schemas.user import (
 
 router = APIRouter()
 
-# In-memory authenticated session cache for fast lookup and standalone environments
-_IN_MEMORY_SESSIONS = {
-    "token_researcher_demo": {
-        "id": "u_researcher_1",
-        "email": "researcher@rawihgrading.org",
-        "full_name": "Academic Hadith Analyst",
-        "role": "researcher",
-        "is_active": True,
-        "member_since": "1445 AH",
-        "narrators_studied_count": 142,
-        "bookmarks_count": 2,
-        "notes_count": 18,
-    }
-}
+# Authenticated session token store (maps opaque bearer token -> UserProfileResponse dict)
+# No hardcoded demo tokens are pre-populated in production.
+_IN_MEMORY_SESSIONS: Dict[str, dict] = {}
+
+# Registered user credential store for standalone / unit-test environments without PostgreSQL
+_REGISTERED_USERS: Dict[str, dict] = {}
 
 
-def _hash_pw(password: str) -> str:
-    return hashlib.pbkdf2_hmac(
+def _hash_pw(password: str, salt_hex: Optional[str] = None) -> str:
+    """
+    Hashes a password using PBKDF2-HMAC-SHA256 with a unique 16-byte cryptographic random salt.
+    Format: pbkdf2_sha256$<salt_hex>$<derived_key_hex>
+    """
+    if not salt_hex:
+        salt_hex = os.urandom(16).hex()
+    dk = hashlib.pbkdf2_hmac(
+        "sha256",
+        password.encode("utf-8"),
+        bytes.fromhex(salt_hex),
+        100_000
+    ).hex()
+    return f"pbkdf2_sha256${salt_hex}${dk}"
+
+
+def _verify_pw(password: str, stored_hash: str) -> bool:
+    """
+    Constant-time verification of a password against a stored PBKDF2 hash.
+    """
+    if not stored_hash or not password:
+        return False
+    if stored_hash.startswith("pbkdf2_sha256$"):
+        parts = stored_hash.split("$")
+        if len(parts) != 3:
+            return False
+        _, salt_hex, _ = parts
+        candidate = _hash_pw(password, salt_hex=salt_hex)
+        return hmac.compare_digest(candidate, stored_hash)
+    # Fallback for legacy unsalted hex hashes in pre-existing rows
+    legacy = hashlib.pbkdf2_hmac(
         "sha256",
         password.encode("utf-8"),
         b"rawihgrading-pbkdf2-salt-v1",
         100_000
     ).hex()
+    return hmac.compare_digest(legacy, stored_hash)
+
+
+def verify_firebase_id_token(id_token: str) -> Optional[dict]:
+    """
+    Verifies a Firebase Authentication ID token when firebase_admin is configured.
+    Returns decoded claims dict or None if verification fails or firebase_admin is not initialized.
+    """
+    try:
+        import firebase_admin
+        from firebase_admin import auth as firebase_auth
+        if not firebase_admin._apps:
+            return None
+        decoded = firebase_auth.verify_id_token(id_token, check_revoked=True)
+        return decoded
+    except Exception:
+        return None
 
 
 def get_current_user(
     authorization: Optional[str] = Header(None),
-    x_user_id: Optional[str] = Header(None),
     db: Optional[Session] = Depends(get_db)
 ) -> UserProfileResponse:
-    token = None
-    if authorization and authorization.lower().startswith("bearer "):
-        token = authorization[7:].strip()
-    elif authorization:
-        token = authorization.strip()
-
-    if token:
-        if token in _IN_MEMORY_SESSIONS:
-            sess = _IN_MEMORY_SESSIONS[token]
-            return UserProfileResponse(**sess)
-
-        if db and User:
-            user = db.query(User).filter(User.id == token).first()
-            if user:
-                bm_count = db.query(Bookmark).filter(Bookmark.user_id == user.id).count() if Bookmark else 0
-                return UserProfileResponse(
-                    id=user.id,
-                    email=user.email,
-                    full_name=user.full_name,
-                    role=user.role,
-                    is_active=user.is_active,
-                    member_since="1445 AH",
-                    narrators_studied_count=142,
-                    bookmarks_count=bm_count,
-                    notes_count=18
-                )
-
+    """
+    Validates Bearer token and resolves the authenticated UserProfileResponse.
+    Strictly rejects missing, malformed, or expired tokens with HTTP 401.
+    Never falls back to a shared or unauthenticated demo user.
+    """
+    if not authorization or not isinstance(authorization, str):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid or expired authentication token."
+            detail="Authentication required. Provide a valid Bearer token in the Authorization header."
         )
 
-    # Default researcher session fallback if no Authorization header is sent in local development
-    default_sess = _IN_MEMORY_SESSIONS["token_researcher_demo"]
-    return UserProfileResponse(**default_sess)
+    auth_str = authorization.strip()
+    if auth_str.lower().startswith("bearer "):
+        token = auth_str[7:].strip()
+    else:
+        token = auth_str
+
+    if not token:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Authentication token is empty."
+        )
+
+    # 1. Check active in-memory session tokens
+    if token in _IN_MEMORY_SESSIONS:
+        sess = _IN_MEMORY_SESSIONS[token]
+        if not sess.get("is_active", True):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="User account is disabled."
+            )
+        return UserProfileResponse(**sess)
+
+    # 2. Check Firebase ID token verification if configured
+    firebase_claims = verify_firebase_id_token(token)
+    if firebase_claims and firebase_claims.get("uid"):
+        uid = firebase_claims["uid"]
+        email = firebase_claims.get("email", f"{uid}@firebase.rawihgrading.org")
+        name = firebase_claims.get("name") or email.split("@")[0].title()
+        # Role is strictly determined by server-side custom claims or DB record, never client input
+        role = "admin" if firebase_claims.get("admin") is True else "researcher"
+        if db and User:
+            db_user = db.query(User).filter((User.id == uid) | (User.email == email)).first()
+            if db_user:
+                role = db_user.role
+                uid = db_user.id
+        return UserProfileResponse(
+            id=uid,
+            email=email,
+            full_name=name,
+            role=role,
+            is_active=True,
+            member_since="1446 AH",
+            narrators_studied_count=0,
+            bookmarks_count=0,
+            notes_count=0
+        )
+
+    raise HTTPException(
+        status_code=status.HTTP_401_UNAUTHORIZED,
+        detail="Invalid or expired authentication token."
+    )
 
 
 def require_admin(
     current_user: UserProfileResponse = Depends(get_current_user)
 ) -> UserProfileResponse:
+    """
+    Enforces administrator RBAC for sensitive ingestion, indexing, and moderation endpoints.
+    """
     if current_user.role != "admin":
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Administrator privileges required for this operation."
         )
     return current_user
+
+
+@router.post("/register", response_model=AuthTokenResponse, status_code=status.HTTP_201_CREATED, summary="Register New Researcher")
+def register(
+    req: UserRegisterRequest,
+    db: Optional[Session] = Depends(get_db)
+):
+    email = req.email.strip().lower()
+    if not email or "@" not in email:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A valid email address is required.")
+    if not req.password or len(req.password) < 8:
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password must be at least 8 characters.")
+
+    # Security: Public registration ALWAYS assigns 'researcher' role.
+    # Client-supplied role values are ignored to prevent privilege escalation to 'admin'.
+    assigned_role = "researcher"
+    hashed_password = _hash_pw(req.password)
+    user_id = str(uuid.uuid4())
+    full_name = (req.full_name or email.split("@")[0].replace(".", " ").title()).strip()
+
+    if db and User and hasattr(db, "query"):
+        existing = db.query(User).filter(User.email == email).first()
+        if existing:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User with this email already exists.")
+        db_user = User(
+            id=user_id,
+            email=email,
+            hashed_password=hashed_password,
+            full_name=full_name,
+            role=assigned_role,
+            is_active=True,
+            is_verified=False,
+        )
+        db.add(db_user)
+        db.commit()
+    else:
+        if email in _REGISTERED_USERS:
+            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User with this email already exists.")
+
+    _REGISTERED_USERS[email] = {
+        "id": user_id,
+        "email": email,
+        "hashed_password": hashed_password,
+        "full_name": full_name,
+        "role": assigned_role,
+        "is_active": True,
+    }
+
+    token = f"token_{secrets.token_hex(24)}"
+    user_prof = UserProfileResponse(
+        id=user_id,
+        email=email,
+        full_name=full_name,
+        role=assigned_role,
+        is_active=True,
+        member_since="1446 AH",
+        narrators_studied_count=0,
+        bookmarks_count=0,
+        notes_count=0
+    )
+    _IN_MEMORY_SESSIONS[token] = user_prof.model_dump()
+    return AuthTokenResponse(access_token=token, user=user_prof)
 
 
 @router.post("/login", response_model=AuthTokenResponse, summary="Authenticate Hadith Researcher")
@@ -110,82 +242,80 @@ def login(
     if not email or not req.password:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Email and password are required.")
 
-    # Check DB if available
-    if db and User:
-        user = db.query(User).filter(User.email == email).first()
-        if user and user.hashed_password == _hash_pw(req.password):
-            token = f"token_{user.id}"
-            user_prof = UserProfileResponse(
-                id=user.id,
-                email=user.email,
-                full_name=user.full_name,
-                role=user.role,
-                is_active=user.is_active,
-                member_since="1445 AH",
-                narrators_studied_count=142,
-                bookmarks_count=0,
-                notes_count=18
+    matched_user = None
+
+    # 1. Check PostgreSQL database when available
+    if db and User and hasattr(db, "query"):
+        db_user = db.query(User).filter(User.email == email).first()
+        if db_user:
+            if not _verify_pw(req.password, db_user.hashed_password):
+                raise HTTPException(
+                    status_code=status.HTTP_401_UNAUTHORIZED,
+                    detail="Invalid email or password."
+                )
+            if not getattr(db_user, "is_active", True):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="User account is disabled."
+                )
+            bm_count = db.query(Bookmark).filter(Bookmark.user_id == db_user.id).count() if Bookmark else 0
+            matched_user = UserProfileResponse(
+                id=db_user.id,
+                email=db_user.email,
+                full_name=db_user.full_name or email.split("@")[0].title(),
+                role=db_user.role,
+                is_active=db_user.is_active,
+                member_since="1446 AH",
+                narrators_studied_count=0,
+                bookmarks_count=bm_count,
+                notes_count=0
             )
-            _IN_MEMORY_SESSIONS[token] = user_prof.model_dump()
-            return AuthTokenResponse(access_token=token, user=user_prof)
 
-    # Check or create in-memory session using SHA-256
-    digest = hashlib.sha256(email.encode("utf-8")).hexdigest()
-    token = f"token_{digest[:16]}"
-    user_prof = UserProfileResponse(
-        id=f"u_{digest[:8]}",
-        email=email,
-        full_name=email.split("@")[0].replace(".", " ").title(),
-        role="researcher",
-        is_active=True,
-        member_since="1445 AH",
-        narrators_studied_count=142,
-        bookmarks_count=2,
-        notes_count=18
-    )
-    _IN_MEMORY_SESSIONS[token] = user_prof.model_dump()
-    return AuthTokenResponse(access_token=token, user=user_prof)
-
-
-@router.post("/register", response_model=AuthTokenResponse, summary="Register New Researcher")
-def register(
-    req: UserRegisterRequest,
-    db: Optional[Session] = Depends(get_db)
-):
-    email = req.email.strip().lower()
-    if len(req.password) < 4:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Password must be at least 4 characters.")
-
-    user_id = str(uuid.uuid4())
-    token = f"token_{uuid.uuid4().hex[:16]}"
-    user_prof = UserProfileResponse(
-        id=user_id,
-        email=email,
-        full_name=req.full_name or email.split("@")[0].title(),
-        role=req.role or "researcher",
-        is_active=True,
-        member_since="1445 AH",
-        narrators_studied_count=0,
-        bookmarks_count=0,
-        notes_count=0
-    )
-    _IN_MEMORY_SESSIONS[token] = user_prof.model_dump()
-
-    if db and User:
-        existing = db.query(User).filter(User.email == email).first()
-        if existing:
-            raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail="User with this email already exists.")
-        db_user = User(
-            id=user_id,
-            email=email,
-            hashed_password=_hash_pw(req.password),
-            full_name=req.full_name,
-            role=req.role or "researcher"
+    # 2. Check registered accounts store (standalone / test mode)
+    if matched_user is None and email in _REGISTERED_USERS:
+        reg = _REGISTERED_USERS[email]
+        if not _verify_pw(req.password, reg["hashed_password"]):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid email or password."
+            )
+        if not reg.get("is_active", True):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="User account is disabled."
+            )
+        matched_user = UserProfileResponse(
+            id=reg["id"],
+            email=reg["email"],
+            full_name=reg["full_name"],
+            role=reg["role"],
+            is_active=reg["is_active"],
+            member_since="1446 AH",
+            narrators_studied_count=0,
+            bookmarks_count=0,
+            notes_count=0
         )
-        db.add(db_user)
-        db.commit()
 
-    return AuthTokenResponse(access_token=token, user=user_prof)
+    if matched_user is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid email or password."
+        )
+
+    token = f"token_{secrets.token_hex(24)}"
+    _IN_MEMORY_SESSIONS[token] = matched_user.model_dump()
+    return AuthTokenResponse(access_token=token, user=matched_user)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT, summary="Revoke Current Session Token")
+def logout(
+    authorization: Optional[str] = Header(None),
+    current_user: UserProfileResponse = Depends(get_current_user)
+):
+    if authorization:
+        token = authorization[7:].strip() if authorization.lower().startswith("bearer ") else authorization.strip()
+        _IN_MEMORY_SESSIONS.pop(token, None)
+    return None
 
 
 @router.get("/me", response_model=UserProfileResponse, summary="Get Current Researcher Profile")

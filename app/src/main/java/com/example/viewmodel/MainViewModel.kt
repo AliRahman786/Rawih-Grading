@@ -17,7 +17,7 @@ data class MainUiState(
   val currentLanguage: Language = Language.ENGLISH,
   val themeMode: ThemeMode = ThemeMode.DARK,
   val searchQuery: String = "",
-  val selectedNarratorId: String? = "n_zuhri",
+  val selectedNarratorId: String? = null,
   val allNarrators: List<Narrator> = emptyList(),
   val filteredNarrators: List<Narrator> = emptyList(),
   val bookmarkedNarrators: List<Narrator> = emptyList(),
@@ -50,7 +50,6 @@ class MainViewModel : ViewModel() {
     val initialProfile = RawihRepository.userProfile.value
     val tiers = RawihRepository.methodologyTiers
 
-    // Immediate synchronous population
     _uiState.update { state ->
       state.copy(
         allNarrators = initialNarrators,
@@ -72,8 +71,9 @@ class MainViewModel : ViewModel() {
         RawihRepository.narrators,
         RawihRepository.books,
         RawihRepository.searchHistory,
-        RawihRepository.userProfile
-      ) { narrators, books, history, profile ->
+        RawihRepository.userProfile,
+        RawihRepository.libraryStatsFlow
+      ) { narrators, books, history, profile, stats ->
         val currentQuery = _uiState.value.searchQuery
         val currentFilter = _uiState.value.selectedGenerationFilter
         val filtered = filterNarrators(narrators, currentQuery, currentFilter)
@@ -87,7 +87,7 @@ class MainViewModel : ViewModel() {
             books = books,
             searchHistory = history,
             userProfile = profile,
-            libraryStats = RawihRepository.libraryStats,
+            libraryStats = stats,
             methodologyTiers = RawihRepository.methodologyTiers,
             selectedNarratorId = if (filtered.none { it.id == state.selectedNarratorId }) {
               filtered.firstOrNull()?.id
@@ -149,7 +149,7 @@ class MainViewModel : ViewModel() {
   // -------------------------------------------------------------
   fun updateApiBaseUrl(newUrl: String) {
     RawihRepository.updateBaseUrl(newUrl)
-    _uiState.update { it.copy(apiBaseUrl = newUrl) }
+    _uiState.update { it.copy(apiBaseUrl = RawihRepository.apiBaseUrl.value) }
   }
 
   fun dismissNetworkError() {
@@ -159,8 +159,11 @@ class MainViewModel : ViewModel() {
   fun refreshBackendData() {
     viewModelScope.launch {
       RawihRepository.fetchBooksFromApi()
-      RawihRepository.refreshBookmarksFromApi()
-      RawihRepository.refreshSearchHistoryFromApi()
+      RawihRepository.fetchNarratorsFromApi()
+      if (_uiState.value.userProfile?.isLoggedIn == true) {
+        RawihRepository.refreshBookmarksFromApi()
+        RawihRepository.refreshSearchHistoryFromApi()
+      }
     }
   }
 
@@ -216,20 +219,19 @@ class MainViewModel : ViewModel() {
 
   fun submitSearch(query: String) {
     updateSearchQuery(query)
-    val resultCount = _uiState.value.filteredNarrators.size
+    val localMatchCount = _uiState.value.filteredNarrators.size
+    RawihRepository.addSearchHistory(query, localMatchCount)
     viewModelScope.launch {
-      RawihRepository.recordSearchHistoryApi(query, resultCount)
-      RawihRepository.searchNarratorsApi(query)
+      val searchRes = RawihRepository.searchNarratorsApi(query)
+      val finalCount = searchRes.getOrNull()?.size ?: _uiState.value.filteredNarrators.size
+      RawihRepository.recordSearchHistoryApi(query, finalCount)
     }
   }
 
   fun quickSearchFromHome(query: String) {
     updateSearchQuery(query)
     setTab(NavDestination.SEARCH)
-    val resultCount = _uiState.value.filteredNarrators.size
-    viewModelScope.launch {
-      RawihRepository.recordSearchHistoryApi(query, resultCount)
-    }
+    submitSearch(query)
   }
 
   fun filterByGeneration(generation: String?) {
@@ -253,19 +255,25 @@ class MainViewModel : ViewModel() {
   }
 
   fun toggleBookmark(narratorId: String) {
+    RawihRepository.toggleBookmark(narratorId)
     viewModelScope.launch {
-      RawihRepository.toggleBookmarkApi(narratorId)
+      if (_uiState.value.userProfile?.isLoggedIn == true) {
+        RawihRepository.toggleBookmarkApi(narratorId)
+      }
     }
   }
 
   fun clearSearchHistory() {
+    RawihRepository.clearSearchHistory()
     viewModelScope.launch {
-      RawihRepository.clearSearchHistoryApi()
+      if (_uiState.value.userProfile?.isLoggedIn == true) {
+        RawihRepository.clearSearchHistoryApi()
+      }
     }
   }
 
   // -------------------------------------------------------------
-  // Gemini BYOK Actions
+  // Gemini BYOK Actions (Connected to Real Backend Endpoints)
   // -------------------------------------------------------------
   fun connectGeminiKey(apiKey: String, model: String) {
     viewModelScope.launch {
@@ -308,24 +316,19 @@ class MainViewModel : ViewModel() {
     }
 
     _uiState.update { it.copy(isAiLoading = true, aiErrorMessage = null) }
-    RawihRepository.recordAiRequest(45)
-
-    val translation = evaluation.statementEnglish.ifBlank {
-      "Scholarly assessment from ${evaluation.scholarNameEnglish} regarding the narrator."
-    }
-
-    _uiState.update {
-      it.copy(
-        isAiLoading = false,
-        activeAiResult = AiFeatureResult(
-          title = "English Translation • ${evaluation.scholarNameEnglish}",
-          originalArabicQuote = evaluation.statementArabic,
-          aiContent = translation,
-          targetLanguage = "English",
-          modelUsed = cfg.selectedModel,
-          disclaimer = "AI-generated translation based strictly on the retrieved Arabic passage. Does not constitute an independent Hadith verdict."
-        )
-      )
+    viewModelScope.launch {
+      val result = RawihRepository.translateToEnglishApi(evaluation)
+      result.onSuccess { aiRes ->
+        _uiState.update { it.copy(isAiLoading = false, activeAiResult = aiRes) }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isAiLoading = false,
+            aiErrorMessage = err.message ?: "Translation request failed.",
+            activeAiResult = null
+          )
+        }
+      }
     }
   }
 
@@ -343,24 +346,19 @@ class MainViewModel : ViewModel() {
     }
 
     _uiState.update { it.copy(isAiLoading = true, aiErrorMessage = null) }
-    RawihRepository.recordAiRequest(45)
-
-    val urduTranslation = evaluation.statementRomanUrdu.ifBlank {
-      "${evaluation.scholarNameEnglish} ka qawl: Hadith me qabil-e-aitemad hain."
-    }
-
-    _uiState.update {
-      it.copy(
-        isAiLoading = false,
-        activeAiResult = AiFeatureResult(
-          title = "Roman Urdu Translation • ${evaluation.scholarNameEnglish}",
-          originalArabicQuote = evaluation.statementArabic,
-          aiContent = urduTranslation,
-          targetLanguage = "Roman Urdu",
-          modelUsed = cfg.selectedModel,
-          disclaimer = "AI-generated Roman Urdu translation based solely on retrieved Arabic quotation."
-        )
-      )
+    viewModelScope.launch {
+      val result = RawihRepository.translateToRomanUrduApi(evaluation)
+      result.onSuccess { aiRes ->
+        _uiState.update { it.copy(isAiLoading = false, activeAiResult = aiRes) }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isAiLoading = false,
+            aiErrorMessage = err.message ?: "Roman Urdu translation request failed.",
+            activeAiResult = null
+          )
+        }
+      }
     }
   }
 
@@ -378,42 +376,19 @@ class MainViewModel : ViewModel() {
     }
 
     _uiState.update { it.copy(isAiLoading = true, aiErrorMessage = null) }
-    RawihRepository.recordAiRequest(60)
-
-    val termExplanation = when {
-      termArabic.contains("ثبت") || termEnglish.contains("Thabt") ->
-        "Highest Tier of Ta'dil (Peak Precision):\n" +
-        "• Meaning: 'Thabt' indicates impeccable memorization, firmness, and accuracy, leaving no room for inadvertent error (Wahm).\n" +
-        "• Ruling: Narrations are Sahih in the highest echelon; independently authoritative without requiring corroboration (I'tibar).\n" +
-        "• Classical References: Ibn Abi Hatim in Al-Jarh wa al-Ta'dil; Al-Sakhawi in Fath al-Mughith."
-      termArabic.contains("صدوق") || termEnglish.contains("Saduq") ->
-        "Intermediate Tier of Ta'dil (Truthful / Good):\n" +
-        "• Meaning: 'Saduq' denotes personal integrity and truthfulness, though memory is slightly below the supreme rank of 'Thiqah Thabt'.\n" +
-        "• Ruling: Traditions are Hasan li-Dhatihi; elevated to Sahih when supported by parallel chains (Mutaba'at).\n" +
-        "• Classical References: Ibn Hajar in Taqrib al-Tahdhib; Al-Dhahabi in Al-Muqizah."
-      termArabic.contains("متروك") || termArabic.contains("كذاب") || termEnglish.contains("Matruk") ->
-        "Severe Tier of Jarh (Abandoned / Discredited):\n" +
-        "• Meaning: Severe disqualification due to deliberate fabrication, gross negligence, or unreliability.\n" +
-        "• Ruling: Completely rejected; inadmissible even for corroboration.\n" +
-        "• Classical References: Al-Mizzi in Tahdhib al-Kamal; Ibn Hajar in Lisan al-Mizan."
-      else ->
-        "Classical Scholarly Assessment:\n" +
-        "• Classification: Evaluative rank within the hierarchical lexicon of Hadith transmission criticism.\n" +
-        "• Applied by classical critics like Ibn Ma'in, Ahmad ibn Hanbal, and Abu Hatim al-Razi."
-    }
-
-    _uiState.update {
-      it.copy(
-        isAiLoading = false,
-        activeAiResult = AiFeatureResult(
-          title = "Terminology Analysis • $termArabic ($termEnglish)",
-          originalArabicQuote = termArabic,
-          aiContent = termExplanation,
-          targetLanguage = "Academic English",
-          modelUsed = cfg.selectedModel,
-          disclaimer = "AI-generated terminology analysis derived strictly from classical Ilm al-Rijal lexicons. Gemini does not invent narrator gradings."
-        )
-      )
+    viewModelScope.launch {
+      val result = RawihRepository.explainTerminologyApi(termArabic, termEnglish)
+      result.onSuccess { aiRes ->
+        _uiState.update { it.copy(isAiLoading = false, activeAiResult = aiRes) }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isAiLoading = false,
+            aiErrorMessage = err.message ?: "Terminology explanation request failed.",
+            activeAiResult = null
+          )
+        }
+      }
     }
   }
 
@@ -431,26 +406,19 @@ class MainViewModel : ViewModel() {
     }
 
     _uiState.update { it.copy(isAiLoading = true, aiErrorMessage = null) }
-    RawihRepository.recordAiRequest(80)
-
-    val explanation = "Contextual Scholarly Analysis:\n" +
-        "• Attributed Critic: ${evaluation.scholarNameEnglish} (${evaluation.scholarNameArabic})\n" +
-        "• Source Work: ${evaluation.bookTitleEnglish} (Vol ${evaluation.volume}, Page ${evaluation.page})\n" +
-        "• Textual Breakdown: The critic utilizes the specific phrase to demarcate the narrator's standing during their active transmission period.\n" +
-        "• Critical Research Notice: This explanation explains the supplied quotation only and does not supply external biographical facts."
-
-    _uiState.update {
-      it.copy(
-        isAiLoading = false,
-        activeAiResult = AiFeatureResult(
-          title = "Passage Explanation • ${evaluation.scholarNameEnglish}",
-          originalArabicQuote = evaluation.statementArabic,
-          aiContent = explanation,
-          targetLanguage = "Scholarly English",
-          modelUsed = cfg.selectedModel,
-          disclaimer = "AI-generated passage explanation. Gemini only analyzes the provided physical excerpt and cannot invent citations."
-        )
-      )
+    viewModelScope.launch {
+      val result = RawihRepository.explainPassageApi(evaluation)
+      result.onSuccess { aiRes ->
+        _uiState.update { it.copy(isAiLoading = false, activeAiResult = aiRes) }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isAiLoading = false,
+            aiErrorMessage = err.message ?: "Passage explanation request failed.",
+            activeAiResult = null
+          )
+        }
+      }
     }
   }
 
@@ -468,44 +436,19 @@ class MainViewModel : ViewModel() {
     }
 
     _uiState.update { it.copy(isAiLoading = true, aiErrorMessage = null) }
-    RawihRepository.recordAiRequest(120)
-
-    val praiseCount = narrator.evaluations.count { it.type == EvaluationType.PRAISE }
-    val criticismCount = narrator.evaluations.count { it.type == EvaluationType.CRITICISM }
-    val neutralCount = narrator.evaluations.count { it.type == EvaluationType.NEUTRAL }
-
-    val synthesis = StringBuilder().apply {
-      append("Structured Evidence Synthesis for ${narrator.nameEnglish}:\n\n")
-      append("1. Evidence Balance (Total Sources: ${narrator.evaluations.size}):\n")
-      append("   • Ta'dil (Praise / Endorsement): $praiseCount citations\n")
-      append("   • Jarh (Criticism / Scrutiny): $criticismCount citations\n")
-      append("   • Neutral / Nuanced: $neutralCount citations\n\n")
-      append("2. Scholarly Consensus Breakdown:\n")
-      narrator.evaluations.forEachIndexed { i, ev ->
-        append("   [${i + 1}] ${ev.scholarNameEnglish}: “${ev.statementArabic}” — Source: ${ev.bookTitleEnglish} (Vol ${ev.volume}, Pg ${ev.page})\n")
+    viewModelScope.launch {
+      val result = RawihRepository.structureEvidenceApi(narrator)
+      result.onSuccess { aiRes ->
+        _uiState.update { it.copy(isAiLoading = false, activeAiResult = aiRes) }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            isAiLoading = false,
+            aiErrorMessage = err.message ?: "Structured evidence request failed.",
+            activeAiResult = null
+          )
+        }
       }
-      append("\n3. Analytical Conclusion:\n")
-      if (criticismCount == 0 && praiseCount > 0) {
-        append("   Universal agreement among cited classical authorities regarding his uprightness and precision.")
-      } else if (criticismCount > 0 && praiseCount == 0) {
-        append("   Discredited by unanimous critical consensus among the recorded authorities.")
-      } else {
-        append("   Presents varying evaluations across classical critics; requires individual chain cross-examination.")
-      }
-    }.toString()
-
-    _uiState.update {
-      it.copy(
-        isAiLoading = false,
-        activeAiResult = AiFeatureResult(
-          title = "Structured Evidence Synthesis • ${narrator.nameEnglish}",
-          originalArabicQuote = narrator.nameArabic,
-          aiContent = synthesis,
-          targetLanguage = "Structured Academic Summary",
-          modelUsed = cfg.selectedModel,
-          disclaimer = "Critical Research Rule: AI-generated synthesis based solely on supplied retrieved citations. Gemini cannot invent narrator gradings or citations."
-        )
-      )
     }
   }
 

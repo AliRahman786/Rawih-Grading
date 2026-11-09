@@ -1,12 +1,18 @@
 from typing import List, Optional
-from fastapi import APIRouter, Depends, HTTPException, Query, status
-from sqlalchemy.orm import Session
+from backend.api.fastapi_compat import APIRouter, Depends, HTTPException, Query, status
+try:
+    from sqlalchemy.orm import Session
+    from backend.database import get_db
+except ImportError:
+    Session = None
+    get_db = lambda: None
 
-from backend.database import get_db
+from backend.api.v1.endpoints.auth import require_admin
 from backend.schemas.statement import (
     ScholarlyStatementRead,
     ScholarlyStatementUpdate,
 )
+from backend.schemas.user import UserProfileResponse
 from backend.services.statement_extractor import ScholarlyStatementExtractionService
 
 router = APIRouter()
@@ -15,12 +21,13 @@ router = APIRouter()
 @router.get(
     "/pending-review",
     response_model=List[ScholarlyStatementRead],
-    summary="List Statements Awaiting Review",
+    summary="List Statements Awaiting Review (Admin Only)",
     description="Retrieves scholarly statements extracted from book pages awaiting administrator verification."
 )
 def list_pending_statements(
     skip: int = Query(0, ge=0),
     limit: int = Query(50, ge=1, le=100),
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     return ScholarlyStatementExtractionService.list_pending_review(db, skip=skip, limit=limit)
@@ -30,12 +37,13 @@ def list_pending_statements(
     "/extract/{page_id}",
     response_model=List[ScholarlyStatementRead],
     status_code=status.HTTP_201_CREATED,
-    summary="Trigger Extraction for a Book Page",
+    summary="Trigger Extraction for a Book Page (Admin Only)",
     description="Analyzes an indexed BookPage, extracts candidate scholarly assessments, classifies attribution, and stores draft statements."
 )
 def extract_page_statements(
     page_id: str,
     narrator_id: str = Query(..., description="Target Narrator ID being evaluated on this page"),
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     try:
@@ -57,6 +65,7 @@ def extract_page_statements(
 def review_scholarly_statement(
     statement_id: str,
     update_in: ScholarlyStatementUpdate,
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     try:
@@ -76,6 +85,7 @@ def review_scholarly_statement(
 )
 def verify_citation_endpoint(
     citation_id: str,
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     from backend.services.citation_verifier import CitationVerificationService
@@ -92,6 +102,7 @@ def verify_citation_endpoint(
 )
 def verify_statement_citations_endpoint(
     statement_id: str,
+    current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     from backend.services.citation_verifier import CitationVerificationService

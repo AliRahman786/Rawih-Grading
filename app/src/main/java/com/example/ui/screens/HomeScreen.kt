@@ -260,6 +260,42 @@ fun HomeScreen(
       )
     }
 
+    if (narrators.isEmpty()) {
+      item {
+        Card(
+          modifier = Modifier
+            .fillMaxWidth()
+            .testTag("home_empty_narrators_card"),
+          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+          shape = RoundedCornerShape(12.dp),
+          border = CardDefaults.outlinedCardBorder()
+        ) {
+          Column(
+            modifier = Modifier
+              .fillMaxWidth()
+              .padding(20.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+          ) {
+            Text(
+              text = if (language == Language.ARABIC) "لا توجد تراجم محمّلة حالياً من الخادم" else "No narrator records loaded from backend yet",
+              style = MaterialTheme.typography.titleSmall,
+              fontWeight = FontWeight.Bold,
+              color = ElegantGold
+            )
+            Text(
+              text = if (language == Language.ARABIC)
+                "ابحث عن راوٍ بالاسم العربي أو الإنجليزي، أو تحقق من عنوان الخادم في الإعدادات."
+              else
+                "Enter a narrator query above or verify the FastAPI backend address in Settings.",
+              style = MaterialTheme.typography.bodySmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          }
+        }
+      }
+    }
+
     items(narrators.take(4), key = { it.id }) { narrator ->
       Card(
         modifier = Modifier

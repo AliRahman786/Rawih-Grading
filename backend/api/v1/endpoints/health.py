@@ -1,15 +1,5 @@
 from datetime import datetime, timezone
-
-try:
-    from fastapi import APIRouter, status
-except ImportError:
-    class APIRouter:
-        def __init__(self, *args, **kwargs): pass
-        def get(self, *args, **kwargs): return lambda f: f
-        def post(self, *args, **kwargs): return lambda f: f
-    class _Status:
-        HTTP_200_OK = 200
-    status = _Status()
+from backend.api.fastapi_compat import APIRouter, HTTPException, status
 
 from backend.config import get_settings
 from backend.database import check_db_connection
@@ -24,7 +14,7 @@ settings = get_settings()
     response_model=HealthResponse,
     status_code=status.HTTP_200_OK,
     summary="Service Health Check",
-    description="Validates overall application health and PostgreSQL database connectivity."
+    description="Validates overall application liveness and PostgreSQL database connectivity."
 )
 def get_health() -> HealthResponse:
     """
@@ -34,6 +24,35 @@ def get_health() -> HealthResponse:
 
     return HealthResponse(
         status="healthy" if is_db_connected else "degraded",
+        service=settings.PROJECT_NAME,
+        version=settings.VERSION,
+        environment=settings.ENVIRONMENT,
+        database="connected" if is_db_connected else "unreachable",
+        timestamp=datetime.now(timezone.utc)
+    )
+
+
+@router.get(
+    "/ready",
+    response_model=HealthResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Cloud Run Readiness Probe",
+    description="Verifies that the service and database connection pool are ready to serve traffic."
+)
+def get_readiness() -> HealthResponse:
+    """
+    Readiness endpoint for Google Cloud Run and Kubernetes probes.
+    In production environment, returns HTTP 503 if PostgreSQL is unreachable.
+    """
+    is_db_connected = check_db_connection()
+    if settings.ENVIRONMENT == "production" and not is_db_connected:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database is unreachable; instance not ready for production traffic."
+        )
+
+    return HealthResponse(
+        status="ready" if is_db_connected else "degraded_ready",
         service=settings.PROJECT_NAME,
         version=settings.VERSION,
         environment=settings.ENVIRONMENT,

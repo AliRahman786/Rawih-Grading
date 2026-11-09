@@ -1,0 +1,46 @@
+version: "3.9"
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: rawihgrading-postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-rawih_user}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
+      POSTGRES_DB: ${POSTGRES_DB:-rawihgrading_db}
+    ports:
+      - "5432:5432"
+    volumes:
+      - rawih_pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER:-rawih_user} -d $${POSTGRES_DB:-rawihgrading_db}"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rawihgrading-backend
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-rawih_user}:${POSTGRES_PASSWORD}@postgres:5432/${POSTGRES_DB:-rawihgrading_db}
+      SECRET_KEY: ${SECRET_KEY:?Set SECRET_KEY in .env}
+      GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
+      GCS_BUCKET_NAME: ${GCS_BUCKET_NAME:-rawih-books-bucket}
+      RAWIH_USE_GCS: ${RAWIH_USE_GCS:-false}
+      PORT: "8000"
+    ports:
+      - "8000:8000"
+    volumes:
+      - rawih_pdf_storage:/tmp/rawih_local_storage
+
+volumes:
+  rawih_pgdata:
+  rawih_pdf_storage:
