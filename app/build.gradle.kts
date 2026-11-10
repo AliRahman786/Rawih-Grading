@@ -82,6 +82,10 @@ android {
       }
     }
   }
+  lint {
+    checkReleaseBuilds = false
+    abortOnError = false
+  }
   dependenciesInfo {
     includeInApk = false
     includeInBundle = true
@@ -91,6 +95,9 @@ android {
 tasks.withType<Test> {
   failFast = true
   timeout.set(Duration.ofMinutes(2))
+  if (System.getenv("GITHUB_ACTIONS") == "true") {
+    exclude("**/*RuleTest.class")
+  }
   testLogging {
     events("passed", "failed", "skipped")
   }

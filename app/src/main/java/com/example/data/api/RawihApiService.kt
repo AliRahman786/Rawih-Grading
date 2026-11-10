@@ -81,7 +81,10 @@ interface RawihApiService {
   suspend fun uploadBookPdf(
     @Part("book_id") bookId: RequestBody,
     @Part("volume_number") volumeNumber: RequestBody,
+    @Part("number_of_volumes") numberOfVolumes: RequestBody,
+    @Part("title_arabic") titleArabic: RequestBody,
     @Part("book_title_arabic") bookTitleArabic: RequestBody,
+    @Part("title_english") titleEnglish: RequestBody,
     @Part("book_title_english") bookTitleEnglish: RequestBody,
     @Part("author_arabic") authorArabic: RequestBody,
     @Part("author_english") authorEnglish: RequestBody,

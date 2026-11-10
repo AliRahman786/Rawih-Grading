@@ -155,11 +155,15 @@ object RawihRepository {
   // -------------------------------------------------------------
   // Error Formatting Helpers
   // -------------------------------------------------------------
-  private fun formatHttpError(code: Int, context: String): String {
+  @VisibleForTesting
+  internal fun formatHttpError(code: Int, context: String): String {
     return when (code) {
+      400 -> "Invalid request or rejected PDF file (HTTP 400) during $context."
       401 -> "Session expired or unauthenticated (HTTP 401) during $context. Please sign in."
-      403 -> "Access denied (HTTP 403) during $context. Insufficient permissions."
+      403 -> "Access denied (HTTP 403) during $context. Administrator permissions required."
       404 -> "$context not found on server (HTTP 404)."
+      413 -> "File too large (HTTP 413) during $context. Maximum supported volume size is 100 MB."
+      422 -> "Validation error: missing or invalid metadata fields (HTTP 422) during $context."
       429 -> "Rate limit exceeded (HTTP 429). Please wait a moment and try again."
       in 500..599 -> "Backend server error (HTTP $code) during $context. Please try again later."
       else -> "$context failed (HTTP $code)."
@@ -555,6 +559,8 @@ object RawihRepository {
 
       val bookIdBody = bookId.trim().toRequestBody(textMediaType)
       val volumeBody = volumeNumber.toString().toRequestBody(textMediaType)
+      val totalVolumesCount = (_books.value.find { it.id == bookId }?.totalVolumes ?: volumeNumber).coerceAtLeast(volumeNumber)
+      val numberOfVolumesBody = totalVolumesCount.toString().toRequestBody(textMediaType)
       val titleArBody = titleArabic.trim().toRequestBody(textMediaType)
       val titleEnBody = titleEnglish.trim().toRequestBody(textMediaType)
       val authorArBody = authorArabic.trim().toRequestBody(textMediaType)
@@ -566,7 +572,10 @@ object RawihRepository {
       val response = ApiClient.service.uploadBookPdf(
         bookId = bookIdBody,
         volumeNumber = volumeBody,
+        numberOfVolumes = numberOfVolumesBody,
+        titleArabic = titleArBody,
         bookTitleArabic = titleArBody,
+        titleEnglish = titleEnBody,
         bookTitleEnglish = titleEnBody,
         authorArabic = authorArBody,
         authorEnglish = authorEnBody,

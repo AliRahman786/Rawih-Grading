@@ -193,4 +193,23 @@ class RawihViewModelTest {
     assertNotNull("Empty PDF upload should populate uploadStatusMessage", viewModel.uiState.value.uploadStatusMessage)
     assertTrue(viewModel.uiState.value.uploadStatusMessage!!.contains("empty", ignoreCase = true))
   }
+
+  @Test
+  fun testHttpErrorFormattingAndUnconfiguredUrlProtection() {
+    // Verify HTTP 400, 401, 403, 404, 413, 422, and 500 error messages
+    assertTrue(RawihRepository.formatHttpError(400, "PDF upload").contains("400"))
+    assertTrue(RawihRepository.formatHttpError(401, "PDF upload").contains("401"))
+    assertTrue(RawihRepository.formatHttpError(403, "PDF upload").contains("403"))
+    assertTrue(RawihRepository.formatHttpError(404, "PDF upload").contains("404"))
+    assertTrue(RawihRepository.formatHttpError(413, "PDF upload").contains("413"))
+    assertTrue(RawihRepository.formatHttpError(422, "PDF upload").contains("422"))
+    assertTrue(RawihRepository.formatHttpError(500, "PDF upload").contains("500"))
+
+    // Verify placeholder/invalid URLs are rejected in both debug and release modes
+    val invalidPlaceholder = ApiClient.validateBaseUrl("https://unconfigured-backend.invalid/", enforceProductionRules = false)
+    assertTrue("unconfigured-backend.invalid must be rejected", invalidPlaceholder.isFailure)
+
+    val sentinelRejected = ApiClient.validateBaseUrl(ApiClient.UNCONFIGURED_SENTINEL, enforceProductionRules = false)
+    assertTrue("UNCONFIGURED_API_BASE_URL sentinel must be rejected", sentinelRejected.isFailure)
+  }
 }

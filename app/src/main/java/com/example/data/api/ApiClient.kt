@@ -7,13 +7,15 @@ import okhttp3.Interceptor
 import okhttp3.OkHttpClient
 import retrofit2.Retrofit
 import retrofit2.converter.moshi.MoshiConverterFactory
+import java.io.IOException
 import java.net.URI
 import java.util.concurrent.TimeUnit
 
 object ApiClient {
 
-  const val UNCONFIGURED_RELEASE_PLACEHOLDER_URL = "https://unconfigured-backend.invalid/"
+  const val UNCONFIGURED_SENTINEL = "UNCONFIGURED_API_BASE_URL"
   const val DEVELOPMENT_BASE_URL = "http://10.0.2.2:8000/"
+  private const val RETROFIT_INERT_BOOTSTRAP_URL = "https://localhost/"
 
   private val configuredBuildUrl: String = try {
     BuildConfig::class.java.getDeclaredField("API_BASE_URL").get(null) as? String ?: ""
@@ -22,15 +24,18 @@ object ApiClient {
   }.trim()
 
   val DEFAULT_BASE_URL: String = when {
-    configuredBuildUrl.isNotEmpty() && validateBaseUrl(configuredBuildUrl, enforceProductionRules = !BuildConfig.DEBUG).isSuccess ->
+    configuredBuildUrl.isNotEmpty() &&
+      configuredBuildUrl != UNCONFIGURED_SENTINEL &&
+      validateBaseUrl(configuredBuildUrl, enforceProductionRules = !BuildConfig.DEBUG).isSuccess ->
       validateBaseUrl(configuredBuildUrl, enforceProductionRules = !BuildConfig.DEBUG).getOrThrow()
     BuildConfig.DEBUG -> DEVELOPMENT_BASE_URL
-    else -> UNCONFIGURED_RELEASE_PLACEHOLDER_URL
+    else -> ""
   }
 
   val isReleaseEndpointConfigured: Boolean
-    get() = currentBaseUrl != UNCONFIGURED_RELEASE_PLACEHOLDER_URL &&
-        !currentBaseUrl.contains("unconfigured-backend.invalid")
+    get() = currentBaseUrl.isNotBlank() &&
+      currentBaseUrl != UNCONFIGURED_SENTINEL &&
+      !currentBaseUrl.contains("unconfigured-backend.invalid")
 
   private var currentBaseUrl: String = DEFAULT_BASE_URL
   private var authToken: String? = null
@@ -41,6 +46,12 @@ object ApiClient {
     .build()
 
   private val authInterceptor = Interceptor { chain ->
+    if (!isReleaseEndpointConfigured) {
+      throw IOException(
+        "Backend API URL is not configured. Open Settings to enter your Google Cloud Run HTTPS URL."
+      )
+    }
+
     val original = chain.request()
     val builder = original.newBuilder()
 
@@ -74,9 +85,13 @@ object ApiClient {
     private set
 
   private fun buildRetrofit(url: String): Retrofit {
-    val sanitizedUrl = if (url.endsWith("/")) url else "$url/"
+    val targetUrl = if (url.isNotBlank() && (url.startsWith("https://") || url.startsWith("http://"))) {
+      if (url.endsWith("/")) url else "$url/"
+    } else {
+      RETROFIT_INERT_BOOTSTRAP_URL
+    }
     return Retrofit.Builder()
-      .baseUrl(sanitizedUrl)
+      .baseUrl(targetUrl)
       .client(okHttpClient)
       .addConverterFactory(MoshiConverterFactory.create(moshi))
       .build()
@@ -101,16 +116,19 @@ object ApiClient {
   }
 
   /**
-   * Validates a candidate API base URL.
+   * Validates a candidate API base URL before it can be used for network requests.
    * In production/release mode (enforceProductionRules = true):
    * - Requires HTTPS.
    * - Forbids localhost, 127.0.0.1, emulator loopback (10.0.2.2), and private LAN addresses.
-   * - Forbids unverified placeholder domains.
+   * - Forbids unconfigured sentinel or `.invalid` domains.
    */
   fun validateBaseUrl(url: String, enforceProductionRules: Boolean = !BuildConfig.DEBUG): Result<String> {
     val clean = url.trim()
-    if (clean.isEmpty()) {
-      return Result.failure(IllegalArgumentException("API Base URL cannot be empty."))
+    if (clean.isEmpty() || clean == UNCONFIGURED_SENTINEL) {
+      return Result.failure(IllegalArgumentException("API Base URL cannot be empty or unconfigured."))
+    }
+    if (clean.contains("unconfigured-backend.invalid") || clean.endsWith(".invalid") || clean.endsWith(".invalid/")) {
+      return Result.failure(IllegalArgumentException("BLOCKED: Invalid placeholder URL is not allowed."))
     }
     if (!clean.startsWith("https://") && !clean.startsWith("http://")) {
       return Result.failure(IllegalArgumentException("API Base URL must start with https:// or http://"))
@@ -130,11 +148,6 @@ object ApiClient {
       if (isPrivateLanOrLoopbackHost(parsedHost)) {
         return Result.failure(
           IllegalArgumentException("Production API Base URL cannot use localhost, emulator loopback (10.0.2.2), or private LAN addresses.")
-        )
-      }
-      if (parsedHost.contains("unconfigured-backend.invalid")) {
-        return Result.failure(
-          IllegalArgumentException("BLOCKED: Production API Base URL is not configured.")
         )
       }
     }

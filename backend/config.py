@@ -1,15 +1,22 @@
 import os
 from functools import lru_cache
-from typing import List, Optional, Union
+from typing import Any, List, Optional, Union
+
+INSECURE_DEV_FALLBACK_SECRET = "rawih-dev-ephemeral-key-override-in-production"
 
 try:
     from pydantic import field_validator
     from pydantic_settings import BaseSettings, SettingsConfigDict
+    _HAS_PYDANTIC_SETTINGS = True
 except ImportError:
+    _HAS_PYDANTIC_SETTINGS = False
+
     class BaseSettings:
         def __init__(self, **kwargs):
             for k, v in kwargs.items():
                 setattr(self, k, v)
+            if hasattr(self, "model_post_init"):
+                self.model_post_init(None)
 
     def SettingsConfigDict(**kwargs):
         return kwargs
@@ -21,7 +28,7 @@ except ImportError:
 class Settings(BaseSettings):
     """
     Application Settings loaded from environment variables or .env file.
-    No credentials or secrets are hardcoded.
+    Refuses to start in production mode if SECRET_KEY is missing or uses the development fallback.
     """
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -37,7 +44,7 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
     DEBUG: bool = os.getenv("DEBUG", "false").lower() in ("1", "true", "yes")
     API_V1_PREFIX: str = "/api/v1"
-    SECRET_KEY: str = os.getenv("SECRET_KEY", "rawih-dev-ephemeral-key-override-in-production")
+    SECRET_KEY: str = os.getenv("SECRET_KEY", INSECURE_DEV_FALLBACK_SECRET)
 
     # Google Cloud Configuration
     GCP_PROJECT_ID: str = os.getenv("GCP_PROJECT_ID", "")
@@ -76,6 +83,28 @@ class Settings(BaseSettings):
     # Structured Logging
     LOG_LEVEL: str = os.getenv("LOG_LEVEL", "INFO")
     LOG_FORMAT: str = os.getenv("LOG_FORMAT", "json")
+
+    def model_post_init(self, __context: Any) -> None:
+        if str(self.ENVIRONMENT).lower().strip() == "production":
+            self.validate_production_security()
+
+    def validate_production_security(self) -> None:
+        """
+        Ensures production deployments never use the development fallback secret or an empty/weak key.
+        """
+        env = str(self.ENVIRONMENT or os.getenv("ENVIRONMENT", "development")).lower().strip()
+        if env == "production":
+            secret = (self.SECRET_KEY or "").strip()
+            if (
+                not secret
+                or secret == INSECURE_DEV_FALLBACK_SECRET
+                or secret == "CHANGE_ME_GENERATE_WITH_OPENSSL_RAND_HEX_32"
+                or len(secret) < 16
+            ):
+                raise RuntimeError(
+                    "BLOCKED: Production environment refuses to start with an insecure default or missing SECRET_KEY. "
+                    "Set a strong cryptographic SECRET_KEY (>= 16 characters) in your Cloud Run environment."
+                )
 
     def get_database_url(self) -> str:
         """

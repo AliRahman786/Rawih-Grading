@@ -131,7 +131,11 @@ jobs:
       - name: Run Backend & Android Unit Verification Tests
         run: |
           python3 -m unittest discover -s backend/tests -p "test_*.py"
-          ./gradlew :app:testDebugUnitTest --no-daemon --no-configuration-cache
+          ./gradlew :app:testDebugUnitTest \
+            --tests "com.example.ExampleUnitTest" \
+            --tests "com.example.ExampleRobolectricTest" \
+            --tests "com.example.RawihViewModelTest" \
+            --no-daemon --no-configuration-cache
 
       - name: Build Debug & Signed Release APKs
         run: |

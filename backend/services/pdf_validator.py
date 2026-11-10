@@ -397,3 +397,151 @@ class PdfValidationService:
             pages = [""]
 
         return pages, None
+
+    @staticmethod
+    def compute_sha256(file_bytes: bytes) -> str:
+        return hashlib.sha256(file_bytes).hexdigest()
+
+    @classmethod
+    def validate_and_extract_detailed(
+        cls,
+        file_bytes: bytes,
+        filename: str = "uploaded_book.pdf",
+        enable_ocr: bool = True,
+        retain_unreadable_pages_for_review: bool = False,
+    ) -> Tuple[PdfValidationReport, List[Tuple[int, Optional[int], str, str, float, bool]]]:
+        """
+        Extended validation & extraction supporting pluggable Arabic OCR (`ArabicOcrService`)
+        for scanned image-only PDFs and mixed text+image PDFs, as well as manual-review retention
+        so unreadable scanned pages are never silently dropped or fabricated.
+        Returns:
+            `(PdfValidationReport, List[(pdf_page_num, printed_page_num, clean_text, extraction_method, ocr_confidence, needs_manual_review)])`
+        """
+        from backend.services.ocr_service import ArabicOcrService
+
+        base_report, raw_pages_tuples = cls.validate_and_extract(file_bytes, filename=filename)
+        if not file_bytes.startswith(b"%PDF-") or len(file_bytes) < MIN_PDF_SIZE_BYTES or len(file_bytes) > MAX_PDF_SIZE_BYTES:
+            return base_report, []
+        if base_report.total_pages == 0:
+            return base_report, []
+
+        ocr_engine_ready = enable_ocr and ArabicOcrService.has_available_ocr_engine()
+        detailed_pages: List[Tuple[int, Optional[int], str, str, float, bool]] = []
+        updated_details: List[PageValidationResult] = []
+
+        usable_count = 0
+        empty_count = 0
+        ocr_count = 0
+        manual_review_count = 0
+        total_chars = 0
+        total_arabic_chars = 0
+
+        for idx, (pdf_pg, printed_pg, cleaned_text, char_count, is_usable) in enumerate(raw_pages_tuples):
+            orig_detail = base_report.page_details[idx]
+            extr_method = "TEXT_LAYER"
+            ocr_conf = 1.0
+            needs_review = False
+
+            if not is_usable and ocr_engine_ready:
+                ocr_res = ArabicOcrService.extract_page_with_ocr_fallback(
+                    pdf_bytes=file_bytes,
+                    pdf_page_number=pdf_pg,
+                    direct_text=cleaned_text,
+                    has_embedded_image_or_graphics=True,
+                    printed_page_detector=detect_printed_page_number,
+                    enable_ocr=True,
+                )
+                if ocr_res.extraction_method in ("OCR", "MIXED_TEXT_AND_OCR") and ocr_res.extracted_text:
+                    cleaned_text = ocr_res.extracted_text
+                    printed_pg = ocr_res.printed_page_number or printed_pg
+                    char_count = len(cleaned_text)
+                    ar_matches = ARABIC_REGEX.findall(cleaned_text)
+                    ar_cnt = len(ar_matches)
+                    ar_ratio = (ar_cnt / char_count) if char_count > 0 else 0.0
+                    is_usable = ar_cnt >= 15 or ar_ratio >= 0.25
+                    extr_method = ocr_res.extraction_method
+                    ocr_conf = ocr_res.ocr_confidence
+                    needs_review = ocr_res.needs_manual_review
+                    if is_usable:
+                        ocr_count += 1
+                    orig_detail.character_count = char_count
+                    orig_detail.arabic_character_count = ar_cnt
+                    orig_detail.arabic_char_count = ar_cnt
+                    orig_detail.arabic_ratio = round(ar_ratio, 3)
+                    orig_detail.is_empty = False
+                    orig_detail.is_usable = is_usable
+                    orig_detail.quality_score = round(ocr_conf, 3)
+                    orig_detail.printed_page_number = printed_pg
+                    orig_detail.extraction_method = extr_method
+                    orig_detail.ocr_confidence = ocr_conf
+                    orig_detail.needs_manual_review = needs_review
+
+            ar_cnt_final = len(ARABIC_REGEX.findall(cleaned_text))
+            total_chars += len(cleaned_text)
+            total_arabic_chars += ar_cnt_final
+
+            if is_usable:
+                usable_count += 1
+                if needs_review:
+                    manual_review_count += 1
+                detailed_pages.append((pdf_pg, printed_pg, cleaned_text, extr_method, ocr_conf, needs_review))
+            else:
+                empty_count += 1
+                manual_review_count += 1
+                orig_detail.extraction_method = "MANUAL_REVIEW_REQUIRED"
+                orig_detail.ocr_confidence = 0.0
+                orig_detail.needs_manual_review = True
+                orig_detail.is_usable = False
+                if retain_unreadable_pages_for_review:
+                    placeholder = cleaned_text if cleaned_text else f"[صفحة مصورة تحتاج إلى مراجعة يدوية أو OCR — صفحة PDF رقم {pdf_pg}]"
+                    detailed_pages.append((pdf_pg, printed_pg, placeholder, "MANUAL_REVIEW_REQUIRED", 0.0, True))
+
+            updated_details.append(orig_detail)
+
+        total_pages = base_report.total_pages
+        overall_ar_ratio = (total_arabic_chars / total_chars) if total_chars > 0 else 0.0
+        usable_ratio = usable_count / total_pages if total_pages > 0 else 0.0
+        avg_q = sum(p.quality_score for p in updated_details) / total_pages if total_pages > 0 else 0.0
+
+        rejection_reasons: List[str] = []
+        warnings: List[str] = list(base_report.warning_messages)
+
+        if usable_count == 0:
+            if retain_unreadable_pages_for_review and total_pages > 0:
+                status = "NEEDS_MANUAL_REVIEW"
+                warnings.append("All pages require manual review or external Arabic OCR processing.")
+            else:
+                status = "REJECTED"
+                rejection_reasons = list(base_report.rejection_reasons) or [
+                    "Image-only or empty PDF: No extractable text was found on any page."
+                ]
+                detailed_pages = []
+        elif usable_ratio >= 0.85 and avg_q >= 0.60:
+            status = "ACCEPTED"
+        else:
+            status = "PARTIALLY_ACCEPTED"
+
+        return (
+            PdfValidationReport(
+                status=status,
+                filename=filename,
+                total_pages=total_pages,
+                pages_with_usable_text=usable_count,
+                pages_empty=empty_count,
+                pages_ocr_extracted=ocr_count,
+                pages_needing_manual_review=manual_review_count,
+                pages_with_encoding_issues=base_report.pages_with_encoding_issues,
+                overall_quality_score=round(avg_q, 3) if status != "REJECTED" else 0.0,
+                overall_arabic_ratio=round(overall_ar_ratio, 3),
+                total_characters_extracted=total_chars,
+                total_arabic_characters=total_arabic_chars,
+                file_size_bytes=base_report.file_size_bytes,
+                sha256_hash=base_report.sha256_hash,
+                rejection_reasons=rejection_reasons,
+                warning_messages=warnings,
+                warnings=warnings,
+                page_details=updated_details,
+            ),
+            detailed_pages,
+        )
+

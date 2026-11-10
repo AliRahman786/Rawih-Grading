@@ -1,7 +1,7 @@
 import logging
 import re
 import uuid
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
 try:
     from sqlalchemy import func
@@ -13,35 +13,188 @@ except ImportError:
 try:
     from backend.models.book import Book, BookPage, BookVolume
     from backend.models.index_job import IndexJob
+    from backend.models.narrator import Narrator
+    from backend.models.statement import Citation, ScholarlyStatement
 except ImportError:
-    Book = None
-    BookPage = None
-    BookVolume = None
-    IndexJob = None
+    class _DummyCol:
+        def __init__(self, name: str):
+            self.name = name
 
-from backend.services.pdf_validator import PdfValidationService
+        def __eq__(self, other):
+            return (self.name, "==", other)
+
+        def desc(self):
+            return self
+
+    class _DummyMeta(type):
+        def __getattr__(cls, name):
+            return _DummyCol(name)
+
+    class _BaseDummyEntity(metaclass=_DummyMeta):
+        def __init__(self, **kwargs):
+            for k, v in kwargs.items():
+                setattr(self, k, v)
+
+    class Book(_BaseDummyEntity): pass
+    class BookVolume(_BaseDummyEntity): pass
+    class BookPage(_BaseDummyEntity): pass
+    class IndexJob(_BaseDummyEntity): pass
+    class Narrator(_BaseDummyEntity): pass
+    class ScholarlyStatement(_BaseDummyEntity): pass
+    class Citation(_BaseDummyEntity): pass
+
+from backend.schemas.book import BookCreate
+from backend.schemas.pdf_upload import PdfUploadResponse, PdfValidationReport
 from backend.services.arabic_normalizer import ArabicTextNormalizer
+from backend.services.citation_verifier import CitationVerificationService
+from backend.services.pdf_validator import PdfValidationService
+from backend.services.statement_extractor import ScholarlyStatementExtractionService
+from backend.services.storage_service import StorageService
 
 logger = logging.getLogger("rawihgrading.indexing_pipeline")
 
 
-def normalize_arabic_search_text(raw_arabic: str) -> str:
+def normalize_arabic_search_text(raw_arabic: Optional[str]) -> str:
     """
     Normalizes classical Arabic text into a searchable representation using ArabicTextNormalizer.
     """
+    if not raw_arabic or not raw_arabic.strip():
+        return ""
     return ArabicTextNormalizer.normalize_arabic(raw_arabic)
+
+
+def _slugify(title: str) -> str:
+    cleaned = re.sub(r"[^a-zA-Z0-9\s-]", "", title.lower()).strip()
+    slug = re.sub(r"[\s-]+", "-", cleaned)
+    return slug or f"book-{uuid.uuid4().hex[:8]}"
 
 
 class BookIndexingPipeline:
     """
     Complete Arabic Book Indexing Pipeline:
-    - Receives accepted/partially accepted PDFs.
-    - Extracts Arabic text page by page preserving boundaries.
-    - Generates normalized searchable text for full-text lookup without OCR.
-    - Enforces idempotency: Prevents duplicate indexing of already indexed volumes.
-    - Supports job retry on failure.
-    - Records comprehensive extraction logs and progress tracking.
+    - Receives accepted/partially accepted/scanned PDFs (with pluggable Arabic OCR via ArabicOcrService).
+    - Extracts Arabic text page by page preserving boundaries and printed vs physical PDF page numbers.
+    - Stores original vocalized Arabic (`page_text_arabic`) separately from normalized (`searchable_text`).
+    - Identifies narrators (`Narrator`), extracts scholarly grading statements (`ScholarlyStatementExtractionService`),
+      and executes 7-point citation verification (`CitationVerificationService`).
+    - Enforces idempotency, transaction rollback on failure, and background job staging/retry.
     """
+
+    @classmethod
+    def _match_narrator_on_page(
+        cls,
+        db: Session,
+        page_text_arabic: str,
+        searchable_text: str
+    ) -> Optional[object]:
+        try:
+            narrators = db.query(Narrator).all()
+        except Exception:
+            return None
+
+        if not narrators:
+            return None
+
+        for narrator in narrators:
+            canon_ar = getattr(narrator, "canonical_name_arabic", None) or ""
+            norm_ar = getattr(narrator, "normalized_search_name", None) or ArabicTextNormalizer.normalize_arabic(canon_ar)
+            if canon_ar and canon_ar in page_text_arabic:
+                return narrator
+            if norm_ar and len(norm_ar) >= 5 and norm_ar in searchable_text:
+                return narrator
+        return None
+
+    @classmethod
+    def _extract_and_verify_page_statements(
+        cls,
+        db: Session,
+        book: object,
+        volume: object,
+        page: object,
+        logs: List[str]
+    ) -> Tuple[int, int]:
+        if ScholarlyStatement is None or Citation is None:
+            return 0, 0
+
+        narrator = cls._match_narrator_on_page(
+            db=db,
+            page_text_arabic=page.page_text_arabic or "",
+            searchable_text=page.searchable_text or "",
+        )
+        if narrator is None:
+            return 0, 0
+
+        drafts = ScholarlyStatementExtractionService.extract_candidates_from_text(
+            page_text=page.page_text_arabic or "",
+            book_author_arabic=getattr(book, "author_arabic", None) or "المؤلف",
+            book_author_english=getattr(book, "author_english", None) or "Author",
+        )
+        if not drafts:
+            return 0, 0
+
+        statements_count = 0
+        verified_count = 0
+
+        for draft in drafts:
+            stmt = ScholarlyStatement(
+                id=str(uuid.uuid4()),
+                narrator_id=narrator.id,
+                scholar_name_arabic=draft.scholar_name_arabic,
+                scholar_name_english=draft.scholar_name_english,
+                scholar_death_year_hijri=draft.scholar_death_year_hijri,
+                verdict_type=draft.verdict_type,
+                grade_term_arabic=draft.grade_term_arabic,
+                grade_term_english=draft.grade_term_english,
+                attribution_type=draft.attribution_type,
+                extraction_confidence=int(round(draft.confidence * 100)),
+                verification_status="pending_review",
+                statement_arabic=draft.statement_arabic,
+            )
+            db.add(stmt)
+            db.flush()
+
+            cit = Citation(
+                id=str(uuid.uuid4()),
+                statement_id=stmt.id,
+                book_id=book.id,
+                volume_id=volume.id,
+                page_id=page.id,
+                volume_number=volume.volume_number,
+                printed_page_number=page.printed_page_number,
+                pdf_page_number=page.pdf_page_number,
+                arabic_passage=draft.original_passage,
+                start_char_offset=draft.start_char,
+                end_char_offset=draft.end_char,
+                verification_status="UNVERIFIED",
+            )
+            db.add(cit)
+            db.flush()
+
+            try:
+                ver_report = CitationVerificationService.verify_citation(
+                    db=db,
+                    citation_id=cit.id,
+                    update_database=False,
+                )
+                cit.verification_status = ver_report.status
+                cit.verification_failure_reasons = (
+                    "; ".join(ver_report.failure_reasons) if ver_report.failure_reasons else None
+                )
+                cit.pdf_page_url = ver_report.pdf_page_url
+                if ver_report.is_technically_verified:
+                    verified_count += 1
+            except Exception as ver_exc:
+                cit.verification_status = "UNVERIFIED"
+                cit.verification_failure_reasons = f"Verification exception: {ver_exc}"
+
+            statements_count += 1
+
+        if statements_count > 0:
+            logs.append(
+                f"Page {page.pdf_page_number}: Extracted {statements_count} scholarly statement(s) "
+                f"for narrator '{narrator.canonical_name_arabic}' ({verified_count} citation(s) VERIFIED)."
+            )
+        return statements_count, verified_count
 
     @classmethod
     def index_book_volume(
@@ -51,12 +204,13 @@ class BookIndexingPipeline:
         volume_id: str,
         pdf_bytes: bytes,
         user_id: Optional[str] = None,
-        force_reindex: bool = False
+        force_reindex: bool = False,
+        enable_ocr: bool = True,
+        retain_unreadable_pages_for_review: bool = False,
     ) -> IndexJob:
         """
-        Executes the indexing pipeline for an accepted PDF volume.
+        Executes the indexing pipeline for an existing Book and BookVolume record.
         """
-        # 1. Fetch volume and book records
         volume = db.query(BookVolume).filter(BookVolume.id == volume_id).first()
         if not volume:
             raise ValueError(f"BookVolume '{volume_id}' not found.")
@@ -65,24 +219,27 @@ class BookIndexingPipeline:
         if not book:
             raise ValueError(f"Book '{book_id}' not found.")
 
-        # 2. Check for duplicate processing (Rule: Do not reprocess an already indexed PDF)
         existing_job = db.query(IndexJob).filter(
             IndexJob.volume_id == volume_id,
             IndexJob.status == "completed"
         ).first()
 
-        existing_pages_count = db.query(BookPage).filter(BookPage.volume_id == volume_id).count()
+        existing_pages_q = db.query(BookPage).filter(BookPage.volume_id == volume_id)
+        existing_pages_count = (
+            existing_pages_q.count()
+            if hasattr(existing_pages_q, "count")
+            else len(existing_pages_q.all())
+        )
 
         if existing_job and existing_pages_count > 0 and not force_reindex:
-            logger.info(f"Volume {volume_id} has already been indexed with {existing_pages_count} pages. Skipping duplicate indexing.")
             return existing_job
 
-        # 3. Create or reuse existing IndexJob (for retry)
         active_job = db.query(IndexJob).filter(
             IndexJob.volume_id == volume_id
         ).order_by(IndexJob.created_at.desc()).first()
 
-        if not active_job or (active_job.status == "completed" and force_reindex):
+        now_iso = datetime.now(timezone.utc).isoformat()
+        if not active_job or (getattr(active_job, "status", "") == "completed" and force_reindex):
             active_job = IndexJob(
                 id=str(uuid.uuid4()),
                 book_id=book_id,
@@ -90,63 +247,61 @@ class BookIndexingPipeline:
                 initiated_by_user_id=user_id,
                 status="processing",
                 retry_count=0,
-                processing_log=f"[{datetime.utcnow().isoformat()}] Indexing pipeline started.\n"
+                statements_extracted=0,
+                processing_log=f"[{now_iso}] Indexing pipeline started.\n"
             )
             db.add(active_job)
             db.commit()
             db.refresh(active_job)
         else:
-            # Retry existing failed job
             active_job.status = "processing"
-            active_job.retry_count += 1
+            active_job.retry_count = getattr(active_job, "retry_count", 0) + 1
             active_job.processing_log = (
-                (active_job.processing_log or "") +
-                f"\n[{datetime.utcnow().isoformat()}] Retrying job (Attempt {active_job.retry_count + 1}).\n"
+                (getattr(active_job, "processing_log", "") or "") +
+                f"\n[{now_iso}] Retrying job (Attempt {active_job.retry_count + 1}).\n"
             )
             active_job.error_log = None
             db.commit()
 
-        # 4. If reindexing or retrying, purge any partial pages previously inserted
         if existing_pages_count > 0:
-            db.query(BookPage).filter(BookPage.volume_id == volume_id).delete(synchronize_session=False)
+            try:
+                db.query(BookPage).filter(BookPage.volume_id == volume_id).delete(synchronize_session=False)
+            except TypeError:
+                db.query(BookPage).filter(BookPage.volume_id == volume_id).delete()
             db.commit()
 
-        # 5. Execute extraction & validation via PyMuPDF
         try:
-            report, extracted_pages = PdfValidationService.validate_and_extract(
-                pdf_bytes, filename=f"vol_{volume.volume_number}.pdf"
+            report, detailed_pages = PdfValidationService.validate_and_extract_detailed(
+                pdf_bytes,
+                filename=f"vol_{volume.volume_number}.pdf",
+                enable_ocr=enable_ocr,
+                retain_unreadable_pages_for_review=retain_unreadable_pages_for_review,
             )
 
             if report.status == "REJECTED":
                 active_job.status = "failed"
                 rejection_msg = "; ".join(report.rejection_reasons)
                 active_job.error_log = f"Rejected by validator: {rejection_msg}"
-                active_job.processing_log += f"[{datetime.utcnow().isoformat()}] FAILED: {rejection_msg}\n"
+                active_job.processing_log = (active_job.processing_log or "") + f"[{now_iso}] FAILED: {rejection_msg}\n"
                 db.commit()
                 return active_job
 
             active_job.total_pages_detected = report.total_pages
             active_job.overall_quality_score = int(report.overall_quality_score * 100)
-            active_job.processing_log += (
-                f"[{datetime.utcnow().isoformat()}] Detected {report.total_pages} pages. "
+            active_job.processing_log = (active_job.processing_log or "") + (
+                f"[{now_iso}] Detected {report.total_pages} pages. "
                 f"Validation status: {report.status}. Arabic ratio: {report.overall_arabic_ratio * 100:.1f}%\n"
             )
 
-            # 6. Process and persist each page
             pages_saved = 0
-            for page_tuple in extracted_pages:
-                pdf_pg, printed_pg, page_text, char_cnt, is_usable = page_tuple
+            total_statements = 0
+            stmt_logs: List[str] = []
 
-                # Generate normalized searchable text
+            for pdf_pg, printed_pg, page_text, extr_method, ocr_conf, needs_review in detailed_pages:
                 searchable = normalize_arabic_search_text(page_text)
-
-                # Page-level quality score
-                page_quality = 100 if is_usable else 0
-                if char_cnt > 0 and is_usable:
-                    # Ratio of Arabic characters
-                    ar_chars = sum(1 for c in page_text if '\u0600' <= c <= '\u06FF')
-                    ratio = ar_chars / char_cnt if char_cnt > 0 else 0
-                    page_quality = int(ratio * 100)
+                char_cnt = len(page_text)
+                is_usable = extr_method != "MANUAL_REVIEW_REQUIRED"
+                page_quality = int(round(ocr_conf * 100)) if is_usable else 0
 
                 page = BookPage(
                     id=str(uuid.uuid4()),
@@ -158,25 +313,40 @@ class BookIndexingPipeline:
                     searchable_text=searchable,
                     character_count=char_cnt,
                     quality_score=page_quality,
-                    is_text_layer_valid=is_usable
+                    is_text_layer_valid=is_usable,
+                    extraction_method=extr_method,
+                    ocr_confidence=int(round(ocr_conf * 100)),
+                    needs_manual_review=bool(needs_review),
                 )
                 db.add(page)
+                db.flush()
                 pages_saved += 1
 
-            # 7. Update volume metadata
+                if is_usable:
+                    stmt_cnt, _ = cls._extract_and_verify_page_statements(
+                        db=db,
+                        book=book,
+                        volume=volume,
+                        page=page,
+                        logs=stmt_logs,
+                    )
+                    total_statements += stmt_cnt
+
             volume.total_pages = pages_saved
             volume.pdf_sha256 = report.sha256_hash
             volume.file_size_bytes = report.file_size_bytes
+            volume.processing_status = "NEEDS_MANUAL_REVIEW" if report.status == "NEEDS_MANUAL_REVIEW" else "READY"
 
-            # 8. Mark job completed
             active_job.pages_processed = pages_saved
+            active_job.statements_extracted = total_statements
             active_job.status = "completed"
+            if stmt_logs:
+                active_job.processing_log += "\n".join(stmt_logs) + "\n"
             active_job.processing_log += (
-                f"[{datetime.utcnow().isoformat()}] Successfully indexed {pages_saved} pages into book_pages table.\n"
+                f"[{now_iso}] Successfully indexed {pages_saved} pages into book_pages table.\n"
             )
 
-            # Mark book verified if volume index is accepted
-            if report.status == "ACCEPTED":
+            if report.status in ("ACCEPTED", "PARTIALLY_ACCEPTED"):
                 book.is_verified = True
 
             db.commit()
@@ -188,9 +358,369 @@ class BookIndexingPipeline:
             db.rollback()
             active_job.status = "failed"
             active_job.error_log = str(e)
-            active_job.processing_log = (active_job.processing_log or "") + f"[{datetime.utcnow().isoformat()}] FATAL: {str(e)}\n"
+            active_job.processing_log = (active_job.processing_log or "") + f"[{now_iso}] FATAL: {str(e)}\n"
             db.commit()
             return active_job
+
+    @classmethod
+    def run_indexing_pipeline(
+        cls,
+        db: Session,
+        book_in: BookCreate,
+        volume_number: int,
+        pdf_bytes: bytes,
+        filename: str,
+        initiated_by_user_id: Optional[str] = None,
+        explicit_book_id: Optional[str] = None,
+        enable_ocr: bool = True,
+        retain_unreadable_pages_for_review: bool = False,
+        auto_extract_statements: bool = True,
+    ) -> PdfUploadResponse:
+        """
+        End-to-end validation, Google Cloud Storage persistence, and PostgreSQL page/statement/citation indexing.
+        """
+        logs: List[str] = []
+        now_str = datetime.now(timezone.utc).isoformat()
+        logs.append(f"[{now_str}] Starting indexing pipeline for '{filename}' (Vol {volume_number}).")
+
+        report, detailed_pages = PdfValidationService.validate_and_extract_detailed(
+            file_bytes=pdf_bytes,
+            filename=filename,
+            enable_ocr=enable_ocr,
+            retain_unreadable_pages_for_review=retain_unreadable_pages_for_review,
+        )
+
+        slug = book_in.slug or _slugify(book_in.title_english)
+        book = None
+        if explicit_book_id and explicit_book_id.strip():
+            book = db.query(Book).filter(Book.id == explicit_book_id.strip()).first()
+        if not book:
+            book = db.query(Book).filter(Book.slug == slug).first()
+
+        if not book:
+            assigned_book_id = (
+                explicit_book_id.strip()
+                if (explicit_book_id and explicit_book_id.strip())
+                else str(uuid.uuid4())
+            )
+            book = Book(
+                id=assigned_book_id,
+                slug=slug,
+                title_arabic=book_in.title_arabic,
+                title_english=book_in.title_english,
+                author_arabic=book_in.author_arabic,
+                author_english=book_in.author_english,
+                author_death_year_hijri=book_in.author_death_year_hijri,
+                edition=book_in.edition,
+                publisher=book_in.publisher,
+                editor=book_in.editor,
+                publication_year=book_in.publication_year,
+                copyright_info=book_in.copyright_info,
+                total_volumes=max(book_in.total_volumes, volume_number),
+                is_verified=(report.status in ("ACCEPTED", "PARTIALLY_ACCEPTED")),
+                description=book_in.description,
+            )
+            db.add(book)
+            db.flush()
+        else:
+            if volume_number > getattr(book, "total_volumes", 1):
+                book.total_volumes = volume_number
+            if report.status in ("ACCEPTED", "PARTIALLY_ACCEPTED"):
+                book.is_verified = True
+
+        volume = (
+            db.query(BookVolume)
+            .filter(BookVolume.book_id == book.id, BookVolume.volume_number == volume_number)
+            .first()
+        )
+        if not volume or getattr(volume, "volume_number", None) != volume_number:
+            volume = BookVolume(
+                id=str(uuid.uuid4()),
+                book_id=book.id,
+                volume_number=volume_number,
+                volume_title=f"الجزء {volume_number}",
+                total_pages=report.total_pages,
+                pdf_storage_path=f"gs://rawih-books/{book.slug}/vol_{volume_number}.pdf",
+                file_size_bytes=report.file_size_bytes,
+                pdf_sha256=report.sha256_hash,
+                processing_status="PROCESSING",
+            )
+            db.add(volume)
+            db.flush()
+        else:
+            volume.total_pages = report.total_pages
+            volume.file_size_bytes = report.file_size_bytes
+            volume.pdf_sha256 = report.sha256_hash
+            volume.processing_status = "PROCESSING"
+
+        job = IndexJob(
+            id=str(uuid.uuid4()),
+            book_id=book.id,
+            volume_id=volume.id,
+            initiated_by_user_id=initiated_by_user_id,
+            status="processing",
+            retry_count=0,
+            total_pages_detected=report.total_pages,
+            pages_processed=0,
+            statements_extracted=0,
+            overall_quality_score=int(report.overall_quality_score * 100),
+        )
+        db.add(job)
+        db.flush()
+
+        if report.status == "REJECTED":
+            err_msg = "; ".join(report.rejection_reasons)
+            volume.processing_status = "FAILED"
+            job.status = "failed"
+            job.error_log = err_msg
+            job.processing_log = "\n".join(logs + [f"[ERROR] {err_msg}"])
+            db.commit()
+            raise ValueError(f"PDF rejected by validation pipeline: {err_msg}")
+
+        final_vol_status = "NEEDS_MANUAL_REVIEW" if report.status == "NEEDS_MANUAL_REVIEW" else "READY"
+        uploaded_gcs = False
+        try:
+            storage_meta = StorageService.upload_pdf_volume(
+                book_id=book.id,
+                volume_number=volume_number,
+                pdf_bytes=pdf_bytes,
+                original_filename=filename,
+                processing_status=final_vol_status,
+            )
+            uploaded_gcs = True
+            if not StorageService.verify_stored_object(
+                book_id=book.id,
+                volume_number=volume_number,
+                expected_sha256=report.sha256_hash,
+            ):
+                raise RuntimeError("Uploaded PDF object failed post-upload existence or SHA-256 verification.")
+
+            StorageService.persist_metadata_to_volume(volume, storage_meta)
+        except Exception as storage_exc:
+            volume.processing_status = "FAILED"
+            job.status = "failed"
+            job.error_log = f"Storage upload failed: {storage_exc}"
+            db.commit()
+            raise RuntimeError(f"Failed to store PDF in cloud storage: {storage_exc}") from storage_exc
+
+        try:
+            db.query(BookPage).filter(BookPage.volume_id == volume.id).delete()
+
+            pages_saved = 0
+            total_statements = 0
+            total_verified_citations = 0
+
+            for pdf_pg_num, printed_pg_num, clean_text, extr_method, ocr_conf, needs_review in detailed_pages:
+                norm_text = normalize_arabic_search_text(clean_text)
+                page_record = BookPage(
+                    id=str(uuid.uuid4()),
+                    book_id=book.id,
+                    volume_id=volume.id,
+                    pdf_page_number=pdf_pg_num,
+                    printed_page_number=printed_pg_num,
+                    page_text_arabic=clean_text,
+                    searchable_text=norm_text,
+                    character_count=len(clean_text),
+                    quality_score=int(round(ocr_conf * 100)),
+                    is_text_layer_valid=(extr_method != "MANUAL_REVIEW_REQUIRED"),
+                    extraction_method=extr_method,
+                    ocr_confidence=int(round(ocr_conf * 100)),
+                    needs_manual_review=bool(needs_review),
+                )
+                db.add(page_record)
+                db.flush()
+                pages_saved += 1
+
+                if auto_extract_statements and extr_method != "MANUAL_REVIEW_REQUIRED":
+                    stmt_cnt, ver_cnt = cls._extract_and_verify_page_statements(
+                        db=db,
+                        book=book,
+                        volume=volume,
+                        page=page_record,
+                        logs=logs,
+                    )
+                    total_statements += stmt_cnt
+                    total_verified_citations += ver_cnt
+
+            volume.processing_status = final_vol_status
+            job.status = "completed"
+            job.pages_processed = pages_saved
+            job.statements_extracted = total_statements
+            job.processing_log = "\n".join(logs)
+
+            db.commit()
+            db.refresh(book)
+            db.refresh(volume)
+        except Exception as db_exc:
+            db.rollback()
+            if uploaded_gcs:
+                try:
+                    StorageService.delete_pdf_volume(book.id, volume_number)
+                except Exception:
+                    pass
+            raise RuntimeError(f"Database indexing transaction failed and rolled back cleanly: {db_exc}") from db_exc
+
+        return PdfUploadResponse(
+            book_id=book.id,
+            volume_id=volume.id,
+            book_title_arabic=book.title_arabic,
+            title_arabic=book.title_arabic,
+            title_english=book.title_english,
+            volume_number=volume.volume_number,
+            status=report.status,
+            processing_status=volume.processing_status,
+            total_pages_inspected=report.total_pages,
+            valid_arabic_pages_indexed=pages_saved,
+            scanned_or_empty_pages_rejected=report.pages_empty,
+            ocr_pages_processed=report.pages_ocr_extracted,
+            pages_needing_manual_review=report.pages_needing_manual_review,
+            sha256_hash=report.sha256_hash,
+            storage_uri=volume.pdf_storage_path,
+            gcs_bucket_name=volume.gcs_bucket_name,
+            gcs_object_name=volume.gcs_object_name,
+            book=book,
+            volume=volume,
+            validation_report=report,
+            pages_saved=pages_saved,
+            statements_extracted=total_statements,
+            citations_verified=total_verified_citations,
+            message=(
+                f"PDF validated ({report.status}). Stored at {volume.pdf_storage_path} and "
+                f"indexed {pages_saved} of {report.total_pages} pages into PostgreSQL."
+            ),
+        )
+
+    @classmethod
+    def stage_upload_for_background_indexing(
+        cls,
+        db: Session,
+        book_in: BookCreate,
+        volume_number: int,
+        pdf_bytes: bytes,
+        filename: str,
+        initiated_by_user_id: Optional[str] = None,
+        explicit_book_id: Optional[str] = None,
+    ) -> Tuple[PdfUploadResponse, str]:
+        """
+        Stages a PDF upload in Google Cloud Storage and creates a persistent pending IndexJob
+        in PostgreSQL so expensive OCR and indexing run in a background worker without blocking HTTP requests.
+        """
+        if not filename.lower().endswith(".pdf") or not pdf_bytes.startswith(b"%PDF-"):
+            raise ValueError("Invalid PDF upload: file must have a .pdf extension and valid %PDF- header.")
+
+        sha256_hash = PdfValidationService.compute_sha256(pdf_bytes)
+        file_size = len(pdf_bytes)
+        slug = book_in.slug or _slugify(book_in.title_english)
+
+        book = None
+        if explicit_book_id and explicit_book_id.strip():
+            book = db.query(Book).filter(Book.id == explicit_book_id.strip()).first()
+        if not book:
+            book = db.query(Book).filter(Book.slug == slug).first()
+
+        if not book:
+            assigned_book_id = (
+                explicit_book_id.strip()
+                if (explicit_book_id and explicit_book_id.strip())
+                else str(uuid.uuid4())
+            )
+            book = Book(
+                id=assigned_book_id,
+                slug=slug,
+                title_arabic=book_in.title_arabic,
+                title_english=book_in.title_english,
+                author_arabic=book_in.author_arabic,
+                author_english=book_in.author_english,
+                author_death_year_hijri=book_in.author_death_year_hijri,
+                edition=book_in.edition,
+                publisher=book_in.publisher,
+                editor=book_in.editor,
+                publication_year=book_in.publication_year,
+                copyright_info=book_in.copyright_info,
+                total_volumes=max(book_in.total_volumes, volume_number),
+                is_verified=False,
+                description=book_in.description,
+            )
+            db.add(book)
+            db.flush()
+
+        volume = BookVolume(
+            id=str(uuid.uuid4()),
+            book_id=book.id,
+            volume_number=volume_number,
+            volume_title=f"الجزء {volume_number}",
+            total_pages=0,
+            file_size_bytes=file_size,
+            pdf_sha256=sha256_hash,
+            processing_status="PROCESSING",
+        )
+        db.add(volume)
+        db.flush()
+
+        storage_meta = StorageService.upload_pdf_volume(
+            book_id=book.id,
+            volume_number=volume_number,
+            pdf_bytes=pdf_bytes,
+            original_filename=filename,
+            processing_status="PROCESSING",
+        )
+        StorageService.persist_metadata_to_volume(volume, storage_meta)
+
+        job = IndexJob(
+            id=str(uuid.uuid4()),
+            book_id=book.id,
+            volume_id=volume.id,
+            initiated_by_user_id=initiated_by_user_id,
+            status="pending",
+            retry_count=0,
+            total_pages_detected=0,
+            pages_processed=0,
+            statements_extracted=0,
+            overall_quality_score=0,
+            processing_log=f"Staged PDF '{filename}' at {storage_meta.storage_uri}; queued for background OCR & indexing.",
+        )
+        db.add(job)
+        db.commit()
+        db.refresh(book)
+        db.refresh(volume)
+
+        staged_report = PdfValidationReport(
+            status="PENDING_BACKGROUND_INDEXING",
+            filename=filename,
+            file_size_bytes=file_size,
+            sha256_hash=sha256_hash,
+            total_pages=0,
+            pages_with_usable_text=0,
+            pages_empty=0,
+            overall_arabic_ratio=0.0,
+            overall_quality_score=0.0,
+            warnings=["Queued for asynchronous OCR and page indexing."],
+            page_details=[],
+        )
+
+        resp = PdfUploadResponse(
+            book_id=book.id,
+            volume_id=volume.id,
+            book_title_arabic=book.title_arabic,
+            title_arabic=book.title_arabic,
+            title_english=book.title_english,
+            volume_number=volume.volume_number,
+            status="ACCEPTED",
+            processing_status="PROCESSING",
+            total_pages_inspected=0,
+            valid_arabic_pages_indexed=0,
+            scanned_or_empty_pages_rejected=0,
+            sha256_hash=sha256_hash,
+            storage_uri=volume.pdf_storage_path,
+            gcs_bucket_name=volume.gcs_bucket_name,
+            gcs_object_name=volume.gcs_object_name,
+            book=book,
+            volume=volume,
+            validation_report=staged_report,
+            pages_saved=0,
+            message=f"PDF uploaded to {volume.pdf_storage_path} and queued for background indexing (job_id={job.id}).",
+        )
+        return resp, job.id
 
     @classmethod
     def retry_failed_job(
@@ -198,10 +728,11 @@ class BookIndexingPipeline:
         db: Session,
         job_id: str,
         pdf_bytes: bytes,
-        user_id: Optional[str] = None
+        user_id: Optional[str] = None,
+        enable_ocr: bool = True,
     ) -> IndexJob:
         """
-        Retries a previously failed indexing job.
+        Retries a previously failed or staged indexing job.
         """
         job = db.query(IndexJob).filter(IndexJob.id == job_id).first()
         if not job:
@@ -216,7 +747,8 @@ class BookIndexingPipeline:
             volume_id=job.volume_id,
             pdf_bytes=pdf_bytes,
             user_id=user_id,
-            force_reindex=True
+            force_reindex=True,
+            enable_ocr=enable_ocr,
         )
 
     @classmethod

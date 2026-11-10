@@ -1,9 +1,9 @@
 from typing import List, Optional
 from backend.api.fastapi_compat import APIRouter, Depends, HTTPException, Query, status
 try:
-    from fastapi import File, UploadFile
+    from fastapi import File, Form, UploadFile
 except ImportError:
-    File = lambda *a, **kw: None
+    File = Form = lambda *a, **kw: None
     UploadFile = object
 
 try:
@@ -15,12 +15,65 @@ except ImportError:
     get_db = lambda: None
     IndexJob = None
 
+from backend.api.v1.endpoints.admin_upload import read_upload_file_chunked, upload_and_index_pdf
 from backend.api.v1.endpoints.auth import require_admin
 from backend.schemas.index_job import IndexDashboardResponse, IndexJobRead
+from backend.schemas.pdf_upload import PdfUploadResponse
 from backend.schemas.user import UserProfileResponse
 from backend.services.indexing_pipeline import BookIndexingPipeline
 
 router = APIRouter()
+
+
+@router.post(
+    "/upload",
+    response_model=PdfUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload & Index Arabic Book PDF (Canonical Indexing Alias)",
+    description="Canonical alias to /api/v1/admin/pdf/upload so clients calling either endpoint use the identical multipart contract."
+)
+async def upload_pdf_via_indexing_endpoint(
+    file: UploadFile = File(..., description="Arabic reference book PDF file"),
+    book_id: Optional[str] = Form(None),
+    title_arabic: Optional[str] = Form(None),
+    book_title_arabic: Optional[str] = Form(None),
+    title_english: Optional[str] = Form(None),
+    book_title_english: Optional[str] = Form(None),
+    author_arabic: str = Form(...),
+    author_english: str = Form(...),
+    volume_number: int = Form(1, ge=1),
+    number_of_volumes: int = Form(1, ge=1),
+    total_volumes: Optional[int] = Form(None, ge=1),
+    author_death_year_hijri: Optional[int] = Form(None),
+    publisher: Optional[str] = Form(None),
+    edition: Optional[str] = Form(None),
+    description: Optional[str] = Form(None),
+    enable_ocr: bool = Form(True),
+    retain_unreadable_pages_for_review: bool = Form(False),
+    current_admin: UserProfileResponse = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    return await upload_and_index_pdf(
+        file=file,
+        book_id=book_id,
+        title_arabic=title_arabic,
+        book_title_arabic=book_title_arabic,
+        title_english=title_english,
+        book_title_english=book_title_english,
+        author_arabic=author_arabic,
+        author_english=author_english,
+        volume_number=volume_number,
+        number_of_volumes=number_of_volumes,
+        total_volumes=total_volumes,
+        author_death_year_hijri=author_death_year_hijri,
+        publisher=publisher,
+        edition=edition,
+        description=description,
+        enable_ocr=enable_ocr,
+        retain_unreadable_pages_for_review=retain_unreadable_pages_for_review,
+        current_admin=current_admin,
+        db=db,
+    )
 
 
 @router.get(
@@ -100,7 +153,7 @@ async def retry_indexing_job(
             detail=f"IndexJob '{job_id}' not found."
         )
 
-    pdf_bytes = await file.read()
+    pdf_bytes = await read_upload_file_chunked(file)
     try:
         updated_job = BookIndexingPipeline.retry_failed_job(
             db=db,
