@@ -6,6 +6,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -291,59 +292,100 @@ fun EvaluationItemCard(
 
       HorizontalDivider(color = MaterialTheme.colorScheme.outline.copy(alpha = 0.4f))
 
-      // Verified Book Citation
-      Row(
+      // Verified Book Citation & EPUB Citation Connection
+      Column(
         modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
+        verticalArrangement = Arrangement.spacedBy(6.dp)
       ) {
         Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-          Icon(
-            Icons.Default.MenuBook,
-            contentDescription = null,
-            tint = ElegantGold,
-            modifier = Modifier.size(16.dp)
-          )
-          Text(
-            text = when (language) {
-              Language.ARABIC -> evaluation.bookTitleArabic
-              Language.ROMAN_URDU -> evaluation.bookTitleEnglish
-              Language.ENGLISH -> evaluation.bookTitleEnglish
-            },
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
-          )
-        }
-
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(GoldContainerDark.copy(alpha = 0.3f))
-            .border(0.8.dp, ElegantGold.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
-            .clickable {
-              onOpenPdfViewer?.invoke(evaluation.bookTitleEnglish, evaluation.volume, evaluation.page)
-            }
-            .padding(horizontal = 8.dp, vertical = 2.dp)
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
         ) {
           Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            modifier = Modifier.weight(1f)
+          ) {
+            Icon(
+              Icons.AutoMirrored.Filled.MenuBook,
+              contentDescription = null,
+              tint = ElegantGold,
+              modifier = Modifier.size(16.dp)
+            )
+            Text(
+              text = when (language) {
+                Language.ARABIC -> evaluation.bookTitleArabic
+                Language.ROMAN_URDU -> evaluation.bookTitleEnglish
+                Language.ENGLISH -> evaluation.bookTitleEnglish
+              },
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.SemiBold,
+              color = MaterialTheme.colorScheme.onSurface
+            )
+          }
+
+          if (evaluation.pdfPageMappingStatus == "UNCERTAIN_MAPPING") {
+            Box(
+              modifier = Modifier
+                .clip(RoundedCornerShape(4.dp))
+                .background(CriticismCrimson.copy(alpha = 0.15f))
+                .border(0.8.dp, CriticismCrimson.copy(alpha = 0.5f), RoundedCornerShape(4.dp))
+                .padding(horizontal = 6.dp, vertical = 2.dp)
+            ) {
+              Text(
+                text = "Uncertain Mapping",
+                style = MaterialTheme.typography.labelSmall,
+                color = CriticismCrimson,
+                fontWeight = FontWeight.Bold
+              )
+            }
+          }
+        }
+
+        if (evaluation.chapterTitle.isNotBlank()) {
+          Text(
+            text = "الفصل / الباب: ${evaluation.chapterTitle}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.SpaceBetween,
+          verticalAlignment = Alignment.CenterVertically
+        ) {
+          Text(
+            text = "${AppStrings.volume(language)}: ${evaluation.volume} | Printed Page (ص): ${evaluation.printedPageNumber ?: evaluation.page}",
+            style = MaterialTheme.typography.labelSmall,
+            color = ElegantGold,
+            fontWeight = FontWeight.SemiBold
+          )
+
+          FilledTonalButton(
+            onClick = {
+              onOpenPdfViewer?.invoke(
+                evaluation.bookId.ifBlank { evaluation.bookTitleEnglish },
+                evaluation.volume,
+                evaluation.printedPageNumber ?: evaluation.page
+              )
+            },
+            modifier = Modifier.testTag("view_original_page_${evaluation.id}"),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+            shape = RoundedCornerShape(6.dp)
           ) {
             Icon(
               Icons.Default.PictureAsPdf,
-              contentDescription = "View PDF page",
-              tint = ElegantGold,
-              modifier = Modifier.size(12.dp)
+              contentDescription = "View Original Page",
+              modifier = Modifier.size(14.dp),
+              tint = MaterialTheme.colorScheme.primary
             )
+            Spacer(modifier = Modifier.width(4.dp))
             Text(
-              text = "${AppStrings.volume(language)}: ${evaluation.volume} | ${AppStrings.page(language)}: ${evaluation.page}",
+              text = "View Original Page",
               style = MaterialTheme.typography.labelSmall,
-              fontWeight = FontWeight.Bold,
-              color = ElegantGold
+              fontWeight = FontWeight.Bold
             )
           }
         }

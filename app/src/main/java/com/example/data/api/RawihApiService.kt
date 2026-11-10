@@ -108,6 +108,17 @@ interface RawihApiService {
     @Path("page_number") pageNumber: Int
   ): Response<ApiPdfPageView>
 
+  @GET("api/v1/books/library/customer")
+  suspend fun getCustomerLibrary(): Response<List<ApiCustomerBook>>
+
+  @GET("api/v1/books/{book_id}/volumes/{volume_number}/resolve-citation")
+  suspend fun resolveCitation(
+    @Path("book_id") bookId: String,
+    @Path("volume_number") volumeNumber: Int,
+    @Query("printed_page_number") printedPageNumber: Int,
+    @Query("chapter_title") chapterTitle: String? = null
+  ): Response<ApiCitationResolution>
+
 
   // -------------------------------------------------------------
   // Bookmarks API

@@ -43,21 +43,24 @@ import com.google.firebase.auth.GoogleAuthProvider
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
+import android.util.Base64
 import java.security.SecureRandom
-import java.util.Base64
 
 object FirebaseAuthManager {
 
   private fun generateSecureRandomNonce(byteLength: Int = 32): String {
     val randomBytes = ByteArray(byteLength)
     SecureRandom().nextBytes(randomBytes)
-    return Base64.getUrlEncoder().withoutPadding().encodeToString(randomBytes)
+    return Base64.encodeToString(
+      randomBytes,
+      Base64.URL_SAFE or Base64.NO_PADDING or Base64.NO_WRAP
+    )
   }
 
   private fun getServerClientIdOrNull(context: Context): String? {
-    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
-    if (resId == 0) return null
-    return runCatching { context.getString(resId) }.getOrNull()?.takeIf { it.isNotBlank() }
+    return runCatching { context.getString(R.string.default_web_client_id) }
+      .getOrNull()
+      ?.takeIf { it.isNotBlank() }
   }
 
   suspend fun attemptAutoSignIn(

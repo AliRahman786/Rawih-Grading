@@ -36,6 +36,19 @@ class IndexJob(TimeStampedModel):
     volume = relationship("BookVolume")
     initiated_by_user = relationship("User", back_populates="index_jobs")
 
+    def __init__(self, **kwargs):
+        kwargs.setdefault("status", "pending")
+        kwargs.setdefault("retry_count", 0)
+        kwargs.setdefault("max_retries", 3)
+        kwargs.setdefault("total_pages_detected", 0)
+        kwargs.setdefault("pages_processed", 0)
+        kwargs.setdefault("ocr_pages_processed", 0)
+        kwargs.setdefault("pages_needing_manual_review", 0)
+        kwargs.setdefault("statements_extracted", 0)
+        kwargs.setdefault("overall_quality_score", 0)
+        super().__init__(**kwargs)
+
     def __repr__(self) -> str:
         return f"<IndexJob id={self.id} book_id={self.book_id} status={self.status} progress={self.pages_processed}/{self.total_pages_detected}>"
+
 

@@ -1,5 +1,5 @@
 # =============================================================================
-# RawihGrading FastAPI Backend — Google Cloud Run Production Dockerfile
+# RawihGrading FastAPI Backend & Worker — Google Cloud Run Production Dockerfile (backend/ context)
 # =============================================================================
 FROM python:3.11-slim
 
@@ -9,11 +9,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PORT=8080 \
     ENVIRONMENT=production \
     PYTHONPATH=/app \
+    RAWIH_OCR_LANG=ara \
     RAWIH_LOCAL_STORAGE_DIR=/tmp/rawih_local_storage
 
 WORKDIR /app
 
-# Install OS dependencies required by psycopg2, PyMuPDF, Poppler (pdftoppm), and Tesseract Arabic OCR
+# Install OS dependencies required by psycopg2, PyMuPDF, Poppler (pdftoppm),
+# Tesseract Arabic OCR (tesseract-ocr + tesseract-ocr-ara), and PaddleOCR (libgl1, libgomp1)
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     curl \
@@ -21,6 +23,11 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     tesseract-ocr-ara \
     poppler-utils \
     fonts-hosny-amiri \
+    libraqm0 \
+    libgl1 \
+    libglib2.0-0 \
+    libgomp1 \
+    && tesseract --version \
     && tesseract --list-langs | grep -q "ara" \
     && rm -rf /var/lib/apt/lists/*
 
@@ -48,4 +55,3 @@ EXPOSE 8080
 
 # Production Cloud Run entrypoint: dynamic PORT binding with uvicorn
 CMD ["sh", "-c", "exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8080} --workers 2 --access-log"]
-

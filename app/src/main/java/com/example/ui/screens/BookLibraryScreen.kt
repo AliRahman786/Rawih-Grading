@@ -27,17 +27,23 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import com.example.model.CustomerLibraryBook
 import com.example.model.IslamicBook
 import com.example.model.Language
 import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.VerifiedEmerald
 import com.example.util.AppStrings
+import com.example.util.WindowDimensions
+import com.example.util.WindowWidthSizeClass
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun BookLibraryScreen(
   books: List<IslamicBook>,
   language: Language,
+  customerLibrary: List<CustomerLibraryBook> = emptyList(),
+  windowDimensions: WindowDimensions = WindowDimensions(WindowWidthSizeClass.COMPACT, 400.dp, false),
   uploadStatusMessage: String? = null,
   onUploadPdfVolume: (
     bookId: String,
@@ -50,9 +56,11 @@ fun BookLibraryScreen(
     pdfBytes: ByteArray
   ) -> Unit = { _, _, _, _, _, _, _, _ -> },
   onRefreshBookStatus: (String) -> Unit = {},
+  onRefreshCustomerLibrary: () -> Unit = {},
   onOpenPdfViewer: (String, Int, Int) -> Unit = { _, _, _ -> },
   onDismissUploadStatus: () -> Unit = {}
 ) {
+  var selectedTab by remember { mutableIntStateOf(0) }
   val context = LocalContext.current
   var showUploadForm by remember { mutableStateOf(false) }
   var bookIdInput by remember { mutableStateOf("tahdhib_al_kamal") }
@@ -86,12 +94,59 @@ fun BookLibraryScreen(
     }
   }
 
-  LazyColumn(
-    modifier = Modifier
-      .fillMaxSize()
-      .padding(16.dp),
-    verticalArrangement = Arrangement.spacedBy(16.dp)
-  ) {
+  Column(modifier = Modifier.fillMaxSize()) {
+    PrimaryTabRow(
+      selectedTabIndex = selectedTab,
+      modifier = Modifier
+        .fillMaxWidth()
+        .testTag("library_screen_tabs"),
+      containerColor = MaterialTheme.colorScheme.surface
+    ) {
+      Tab(
+        selected = selectedTab == 0,
+        onClick = { selectedTab = 0 },
+        text = {
+          Text(
+            if (language == Language.ARABIC) "مكتبة القراءة (PDF Facsimile)" else "Customer Reading Library",
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelMedium
+          )
+        },
+        icon = {
+          Icon(Icons.Default.PictureAsPdf, contentDescription = null, tint = if (selectedTab == 0) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+      )
+      Tab(
+        selected = selectedTab == 1,
+        onClick = { selectedTab = 1 },
+        text = {
+          Text(
+            if (language == Language.ARABIC) "المصادر المسندة والإدارة" else "Verified Sources & Admin",
+            fontWeight = FontWeight.Bold,
+            style = MaterialTheme.typography.labelMedium
+          )
+        },
+        icon = {
+          Icon(Icons.Default.Shield, contentDescription = null, tint = if (selectedTab == 1) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+      )
+    }
+
+    if (selectedTab == 0) {
+      CustomerLibraryScreen(
+        books = customerLibrary,
+        language = language,
+        windowDimensions = windowDimensions,
+        onRefresh = onRefreshCustomerLibrary,
+        onOpenPdfVolume = onOpenPdfViewer
+      )
+    } else {
+      LazyColumn(
+        modifier = Modifier
+          .fillMaxSize()
+          .padding(16.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp)
+      ) {
     item {
       // Academic Verification Banner
       Card(
@@ -372,6 +427,8 @@ fun BookLibraryScreen(
       Spacer(modifier = Modifier.height(32.dp))
     }
   }
+ }
+}
 }
 
 @Composable

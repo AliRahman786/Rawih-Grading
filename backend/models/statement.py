@@ -48,6 +48,12 @@ class ScholarlyStatement(TimeStampedModel):
     scholar = relationship("Scholar", back_populates="statements")
     citations = relationship("Citation", back_populates="statement", cascade="all, delete-orphan")
 
+    def __init__(self, **kwargs):
+        kwargs.setdefault("attribution_type", "DIRECT_STATEMENT")
+        kwargs.setdefault("extraction_confidence", 100)
+        kwargs.setdefault("verification_status", "pending_review")
+        super().__init__(**kwargs)
+
     def __repr__(self) -> str:
         return f"<ScholarlyStatement id={self.id} scholar={self.scholar_name_english} narrator_id={self.narrator_id} grade={self.grade_term_english}>"
 
@@ -89,5 +95,10 @@ class Citation(TimeStampedModel):
     volume = relationship("BookVolume", back_populates="citations")
     page = relationship("BookPage", back_populates="citations")
 
+    def __init__(self, **kwargs):
+        kwargs.setdefault("verification_status", "UNVERIFIED")
+        super().__init__(**kwargs)
+
     def __repr__(self) -> str:
         return f"<Citation id={self.id} statement_id={self.statement_id} vol={self.volume_number} pdf_pg={self.pdf_page_number}>"
+

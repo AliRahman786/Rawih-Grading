@@ -1,21 +1,6 @@
 from datetime import datetime
-from typing import Optional
-
-try:
-    from pydantic import BaseModel, ConfigDict, Field
-except ImportError:
-    class BaseModel:
-        def __init__(self, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-        def model_dump(self, **kwargs):
-            return self.__dict__
-
-    def Field(default=None, **kwargs):
-        return default
-
-    def ConfigDict(**kwargs):
-        return {}
+from typing import Any, Optional
+from backend.schemas._compat import BaseModel, Field
 
 
 class CitationBase(BaseModel):
@@ -39,11 +24,9 @@ class CitationCreate(CitationBase):
 
 
 class CitationRead(CitationBase):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     statement_id: str
-    created_at: datetime
+    created_at: Optional[datetime] = None
 
 
 class CitationVerificationReport(BaseModel):
@@ -100,9 +83,16 @@ class ScholarlyStatementUpdate(BaseModel):
 
 
 class ScholarlyStatementRead(ScholarlyStatementBase):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     narrator_id: str
-    created_at: datetime
+    created_at: Optional[datetime] = None
     citations: list[CitationRead] = []
+
+    def __init__(self, **data: Any):
+        if "citations" in data and data["citations"] is not None:
+            data["citations"] = [
+                c if isinstance(c, (dict, CitationRead)) else CitationRead.model_validate(c)
+                for c in data["citations"]
+            ]
+        super().__init__(**data)
+

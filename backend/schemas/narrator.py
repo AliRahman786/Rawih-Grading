@@ -1,21 +1,6 @@
 from datetime import datetime
-from typing import List, Optional
-
-try:
-    from pydantic import BaseModel, ConfigDict, Field
-except ImportError:
-    class BaseModel:
-        def __init__(self, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-        def model_dump(self, **kwargs):
-            return self.__dict__
-
-    def Field(default=None, **kwargs):
-        return default
-
-    def ConfigDict(**kwargs):
-        return {}
+from typing import Any, List, Optional
+from backend.schemas._compat import BaseModel, Field
 
 from backend.schemas.statement import ScholarlyStatementRead
 
@@ -31,8 +16,6 @@ class NarratorAliasCreate(NarratorAliasBase):
 
 
 class NarratorAliasRead(NarratorAliasBase):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     narrator_id: str
 
@@ -45,8 +28,6 @@ class NarratorRelationshipBase(BaseModel):
 
 
 class NarratorRelationshipRead(NarratorRelationshipBase):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     narrator_id: str
 
@@ -91,8 +72,6 @@ class NarratorUpdate(BaseModel):
 
 
 class NarratorRead(NarratorBase):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     normalized_search_name: Optional[str] = None
     normalized_search_translit: Optional[str] = None
@@ -106,6 +85,29 @@ class NarratorDetailRead(NarratorRead):
     statements: List[ScholarlyStatementRead] = []
     evaluations: List[ScholarlyStatementRead] = []
 
+    def __init__(self, **data: Any):
+        if "aliases" in data and data["aliases"] is not None:
+            data["aliases"] = [
+                a if isinstance(a, (dict, NarratorAliasRead)) else NarratorAliasRead.model_validate(a)
+                for a in data["aliases"]
+            ]
+        if "teacher_relationships" in data and data["teacher_relationships"] is not None:
+            data["teacher_relationships"] = [
+                r if isinstance(r, (dict, NarratorRelationshipRead)) else NarratorRelationshipRead.model_validate(r)
+                for r in data["teacher_relationships"]
+            ]
+        if "statements" in data and data["statements"] is not None:
+            data["statements"] = [
+                s if isinstance(s, (dict, ScholarlyStatementRead)) else ScholarlyStatementRead.model_validate(s)
+                for s in data["statements"]
+            ]
+        if "evaluations" in data and data["evaluations"] is not None:
+            data["evaluations"] = [
+                e if isinstance(e, (dict, ScholarlyStatementRead)) else ScholarlyStatementRead.model_validate(e)
+                for e in data["evaluations"]
+            ]
+        super().__init__(**data)
+
 
 class NarratorMatchResult(BaseModel):
     """
@@ -117,6 +119,11 @@ class NarratorMatchResult(BaseModel):
     matched_term: str = Field(..., description="The specific name or alias term that matched")
     explanation: str = Field(..., description="Academic match explanation")
 
+    def __init__(self, **data: Any):
+        if "narrator" in data and data["narrator"] is not None and not isinstance(data["narrator"], (dict, NarratorRead)):
+            data["narrator"] = NarratorRead.model_validate(data["narrator"])
+        super().__init__(**data)
+
 
 class DuplicateCandidate(BaseModel):
     """
@@ -127,3 +134,11 @@ class DuplicateCandidate(BaseModel):
     similarity_score: float = Field(..., ge=0.0, le=1.0)
     reasons: List[str] = []
     recommendation: str = "MANUAL_REVIEW_REQUIRED"
+
+    def __init__(self, **data: Any):
+        if "narrator_a" in data and data["narrator_a"] is not None and not isinstance(data["narrator_a"], (dict, NarratorRead)):
+            data["narrator_a"] = NarratorRead.model_validate(data["narrator_a"])
+        if "narrator_b" in data and data["narrator_b"] is not None and not isinstance(data["narrator_b"], (dict, NarratorRead)):
+            data["narrator_b"] = NarratorRead.model_validate(data["narrator_b"])
+        super().__init__(**data)
+

@@ -2,6 +2,8 @@ package com.example.ui.components
 
 import androidx.compose.foundation.layout.*
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.LibraryBooks
+import androidx.compose.material.icons.automirrored.outlined.LibraryBooks
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.*
 import androidx.compose.material3.*
@@ -40,8 +42,8 @@ val PhoneNavigationTabs = listOf(
   NavigationTabItem(
     destination = NavDestination.LIBRARY,
     title = { AppStrings.navLibrary(it) },
-    selectedIcon = Icons.Filled.LibraryBooks,
-    unselectedIcon = Icons.Outlined.LibraryBooks
+    selectedIcon = Icons.AutoMirrored.Filled.LibraryBooks,
+    unselectedIcon = Icons.AutoMirrored.Outlined.LibraryBooks
   ),
   NavigationTabItem(
     destination = NavDestination.BOOKMARKS,
@@ -74,8 +76,8 @@ val TabletNavigationTabs = listOf(
   NavigationTabItem(
     destination = NavDestination.LIBRARY,
     title = { AppStrings.navLibrary(it) },
-    selectedIcon = Icons.Filled.LibraryBooks,
-    unselectedIcon = Icons.Outlined.LibraryBooks
+    selectedIcon = Icons.AutoMirrored.Filled.LibraryBooks,
+    unselectedIcon = Icons.AutoMirrored.Outlined.LibraryBooks
   ),
   NavigationTabItem(
     destination = NavDestination.BOOKMARKS,

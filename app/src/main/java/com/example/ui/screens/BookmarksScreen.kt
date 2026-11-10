@@ -8,9 +8,9 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.BookmarkRemove
-import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
@@ -189,7 +189,7 @@ fun BookmarksScreen(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
               ) {
-                Icon(Icons.Default.MenuBook, contentDescription = null, tint = VerifiedEmerald, modifier = Modifier.size(14.dp))
+                Icon(Icons.AutoMirrored.Filled.MenuBook, contentDescription = null, tint = VerifiedEmerald, modifier = Modifier.size(14.dp))
                 Text(
                   text = "${narrator.evaluations.size} Sources",
                   style = MaterialTheme.typography.labelSmall,

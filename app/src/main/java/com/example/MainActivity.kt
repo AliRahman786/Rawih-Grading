@@ -251,6 +251,8 @@ class MainActivity : ComponentActivity() {
                   BookLibraryScreen(
                     books = uiState.books,
                     language = uiState.currentLanguage,
+                    customerLibrary = uiState.customerLibrary,
+                    windowDimensions = windowDimensions,
                     uploadStatusMessage = uiState.uploadStatusMessage,
                     onUploadPdfVolume = { bookId, vol, titleAr, titleEn, authorAr, authorEn, filename, pdfBytes ->
                       viewModel.uploadPdfVolume(
@@ -265,6 +267,7 @@ class MainActivity : ComponentActivity() {
                       )
                     },
                     onRefreshBookStatus = { bookId -> viewModel.refreshBookStatus(bookId) },
+                    onRefreshCustomerLibrary = { viewModel.refreshCustomerLibrary() },
                     onOpenPdfViewer = { bookId, vol, pg -> viewModel.openPdfPageView(bookId, vol, pg) },
                     onDismissUploadStatus = { viewModel.dismissUploadStatusMessage() }
                   )

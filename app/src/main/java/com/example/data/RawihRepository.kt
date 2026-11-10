@@ -70,6 +70,9 @@ object RawihRepository {
   val libraryStats: LibraryStats
     get() = _libraryStats.value
 
+  private val _customerLibrary = MutableStateFlow<List<CustomerLibraryBook>>(emptyList())
+  val customerLibrary: StateFlow<List<CustomerLibraryBook>> = _customerLibrary.asStateFlow()
+
   init {
     ApiClient.onUnauthorizedCallback = {
       _userProfile.update {
@@ -577,6 +580,96 @@ object RawihRepository {
       }
     } catch (e: Exception) {
       val msg = formatNetworkException(e, "Retrying indexing job")
+      _networkError.value = msg
+      Result.failure(e)
+    } finally {
+      _isLoading.value = false
+    }
+  }
+
+  suspend fun fetchCustomerLibrary(): Result<List<CustomerLibraryBook>> = withContext(Dispatchers.IO) {
+    _isLoading.value = true
+    _networkError.value = null
+    try {
+      val response = ApiClient.service.getCustomerLibrary()
+      if (response.isSuccessful) {
+        val list = response.body().orEmpty().map { b ->
+          CustomerLibraryBook(
+            bookId = b.bookId,
+            titleArabic = b.titleArabic,
+            titleEnglish = b.titleEnglish,
+            authorArabic = b.authorArabic,
+            authorEnglish = b.authorEnglish,
+            deathYearHijri = b.deathYearHijri ?: 0,
+            totalVolumes = b.totalVolumes,
+            availablePdfVolumesCount = b.availablePdfVolumesCount,
+            volumes = b.volumes.map { v ->
+              CustomerLibraryBookVolume(
+                volumeId = v.volumeId,
+                volumeNumber = v.volumeNumber,
+                volumeTitle = v.volumeTitle ?: "Volume ${v.volumeNumber}",
+                totalPages = v.totalPages,
+                fileSizeFormatted = v.fileSizeFormatted,
+                pdfAvailable = v.pdfAvailable,
+                processingStatus = v.processingStatus
+              )
+            },
+            descriptionEnglish = b.descriptionEnglish ?: ""
+          )
+        }
+        _customerLibrary.value = list
+        Result.success(list)
+      } else {
+        val msg = formatHttpError(response.code(), "Loading customer reading library")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkException(e, "Loading customer reading library")
+      _networkError.value = msg
+      Result.failure(e)
+    } finally {
+      _isLoading.value = false
+    }
+  }
+
+  suspend fun resolveCitation(
+    bookId: String,
+    volumeNumber: Int,
+    printedPageNumber: Int,
+    chapterTitle: String? = null
+  ): Result<CitationResolution> = withContext(Dispatchers.IO) {
+    _isLoading.value = true
+    _networkError.value = null
+    try {
+      val response = ApiClient.service.resolveCitation(
+        bookId = bookId,
+        volumeNumber = volumeNumber,
+        printedPageNumber = printedPageNumber,
+        chapterTitle = chapterTitle
+      )
+      if (response.isSuccessful && response.body() != null) {
+        val res = response.body()!!
+        val model = CitationResolution(
+          bookId = res.bookId,
+          bookTitleArabic = res.bookTitleArabic,
+          volumeNumber = res.volumeNumber,
+          printedPageNumber = res.printedPageNumber,
+          targetPdfPageNumber = res.targetPdfPageNumber,
+          mappingStatus = res.mappingStatus,
+          pdfAvailable = res.pdfAvailable,
+          totalPages = res.totalPages,
+          advisoryMessage = res.advisoryMessage,
+          viewUrl = res.viewUrl
+        )
+        Result.success(model)
+      } else {
+        val msg = formatHttpError(response.code(), "Resolving citation to PDF page")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkException(e, "Resolving citation to PDF page")
       _networkError.value = msg
       Result.failure(e)
     } finally {
@@ -1168,7 +1261,12 @@ object RawihRepository {
           "VERIFIED", "VERIFIED_SOURCE" -> SourceVerificationStatus.VERIFIED_SOURCE
           "NEEDS_REVIEW", "PENDING_REVIEW" -> SourceVerificationStatus.NEEDS_REVIEW
           else -> SourceVerificationStatus.UNVERIFIED_SOURCE
-        }
+        },
+        bookId = firstCit?.bookId ?: "",
+        chapterTitle = "",
+        printedPageNumber = firstCit?.printedPageNumber,
+        pdfPageMappingStatus = if (firstCit?.printedPageNumber != null) "EXACT_MATCH" else "UNCERTAIN_MAPPING",
+        pdfViewAvailable = true
       )
     }
 
@@ -1219,7 +1317,12 @@ object RawihRepository {
         bookTitleEnglish = ref.bookTitleEnglish,
         volume = ref.volumeNumber,
         page = ref.printedPageNumber ?: ref.pdfPageNumber,
-        verificationStatus = SourceVerificationStatus.VERIFIED_SOURCE
+        verificationStatus = SourceVerificationStatus.VERIFIED_SOURCE,
+        bookId = ref.bookId,
+        chapterTitle = ref.chapterTitle ?: "",
+        printedPageNumber = ref.printedPageNumber,
+        pdfPageMappingStatus = ref.pdfPageMappingStatus,
+        pdfViewAvailable = ref.pdfViewAvailable
       )
     }
     return base.copy(evaluations = refEvals)

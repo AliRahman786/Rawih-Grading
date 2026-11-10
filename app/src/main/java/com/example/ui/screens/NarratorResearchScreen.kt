@@ -10,6 +10,8 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.*
@@ -255,6 +257,153 @@ fun NarratorResearchScreen(
 }
 
 @Composable
+fun EpubSearchEngineCard(
+  searchQuery: String,
+  onSearchQueryChange: (String) -> Unit,
+  onSearchSubmit: (String) -> Unit,
+  language: Language,
+  modifier: Modifier = Modifier,
+  indexedBookTitle: String = "Tahdhib al-Tahdhib (تهذيب التهذيب)",
+  indexedVolumes: String = "Vols 1–12 Indexed"
+) {
+  Card(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("epub_search_engine_card"),
+    colors = CardDefaults.cardColors(
+      containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+    ),
+    shape = RoundedCornerShape(12.dp),
+    border = CardDefaults.outlinedCardBorder()
+  ) {
+    Column(
+      modifier = Modifier
+        .fillMaxWidth()
+        .padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+      Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          Icon(
+            Icons.Default.FindInPage,
+            contentDescription = null,
+            tint = ElegantGold,
+            modifier = Modifier.size(18.dp)
+          )
+          Text(
+            text = if (language == Language.ARABIC) "محرك بحث EPUB الحصري" else "EPUB Search Engine",
+            style = MaterialTheme.typography.titleSmall,
+            fontWeight = FontWeight.Bold,
+            color = MaterialTheme.colorScheme.onSurface
+          )
+        }
+        Box(
+          modifier = Modifier
+            .clip(RoundedCornerShape(4.dp))
+            .background(VerifiedEmerald.copy(alpha = 0.15f))
+            .border(0.8.dp, VerifiedEmerald.copy(alpha = 0.4f), RoundedCornerShape(4.dp))
+            .padding(horizontal = 6.dp, vertical = 2.dp)
+        ) {
+          Text(
+            text = "EPUB Only • No PDF OCR",
+            style = MaterialTheme.typography.labelSmall,
+            color = VerifiedEmerald,
+            fontWeight = FontWeight.Bold,
+            fontSize = 10.sp
+          )
+        }
+      }
+
+      // Metadata Display: Title & Volume
+      Row(
+        modifier = Modifier
+          .fillMaxWidth()
+          .clip(RoundedCornerShape(8.dp))
+          .background(MaterialTheme.colorScheme.surface)
+          .padding(horizontal = 10.dp, vertical = 6.dp),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+          Text(
+            text = "Title:",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = ElegantGold
+          )
+          Text(
+            text = indexedBookTitle,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface
+          )
+        }
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+          Text(
+            text = "Volume:",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = ElegantGold
+          )
+          Text(
+            text = indexedVolumes,
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurface
+          )
+        }
+      }
+
+      // Text input for searching narrator names across indexed EPUB files
+      OutlinedTextField(
+        value = searchQuery,
+        onValueChange = onSearchQueryChange,
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("epub_narrator_search_input"),
+        placeholder = {
+          Text(
+            text = if (language == Language.ARABIC) "ابحث عن اسم الراوي في ملفات EPUB المفهرسة..." else "Search narrator name across indexed EPUBs...",
+            style = MaterialTheme.typography.bodySmall
+          )
+        },
+        leadingIcon = {
+          Icon(Icons.Default.PersonSearch, contentDescription = null, tint = ElegantGold)
+        },
+        trailingIcon = {
+          if (searchQuery.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+              IconButton(
+                onClick = { onSearchSubmit(searchQuery) },
+                modifier = Modifier.testTag("btn_epub_search_submit")
+              ) {
+                Icon(Icons.AutoMirrored.Filled.ArrowForward, contentDescription = "Search", tint = ElegantGold)
+              }
+              IconButton(onClick = { onSearchQueryChange("") }) {
+                Icon(Icons.Default.Clear, contentDescription = "Clear")
+              }
+            }
+          }
+        },
+        singleLine = true,
+        shape = RoundedCornerShape(10.dp)
+      )
+    }
+  }
+}
+
+@Composable
 fun NarratorSearchHeader(
   searchQuery: String,
   selectedGenerationFilter: String?,
@@ -264,35 +413,11 @@ fun NarratorSearchHeader(
   onGenerationFilterChange: (String?) -> Unit
 ) {
   Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    OutlinedTextField(
-      value = searchQuery,
-      onValueChange = onSearchQueryChange,
-      modifier = Modifier
-        .fillMaxWidth()
-        .testTag("search_narrators_input"),
-      placeholder = {
-        Text(
-          text = AppStrings.searchPlaceholder(language),
-          style = MaterialTheme.typography.bodySmall
-        )
-      },
-      leadingIcon = {
-        Icon(Icons.Default.Search, contentDescription = null, tint = ElegantGold)
-      },
-      trailingIcon = {
-        if (searchQuery.isNotEmpty()) {
-          Row(verticalAlignment = Alignment.CenterVertically) {
-            IconButton(onClick = { onSearchSubmit(searchQuery) }) {
-              Icon(Icons.Default.ArrowForward, contentDescription = "Submit", tint = ElegantGold)
-            }
-            IconButton(onClick = { onSearchQueryChange("") }) {
-              Icon(Icons.Default.Clear, contentDescription = "Clear")
-            }
-          }
-        }
-      },
-      singleLine = true,
-      shape = RoundedCornerShape(12.dp)
+    EpubSearchEngineCard(
+      searchQuery = searchQuery,
+      onSearchQueryChange = onSearchQueryChange,
+      onSearchSubmit = onSearchSubmit,
+      language = language
     )
 
     // Generation Filter Chips
@@ -462,7 +587,7 @@ fun NarratorDetailView(
         onClick = onBack,
         modifier = Modifier.testTag("narrator_detail_back_btn")
       ) {
-        Icon(Icons.Default.ArrowBack, contentDescription = "Back", tint = ElegantGold)
+        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = "Back", tint = ElegantGold)
       }
 
       IconButton(

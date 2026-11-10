@@ -1,19 +1,6 @@
 from datetime import datetime
-from typing import List, Optional
-
-try:
-    from pydantic import BaseModel, ConfigDict, Field
-except ImportError:
-    class BaseModel:
-        def __init__(self, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-        def model_dump(self):
-            return self.__dict__
-    def Field(default=None, **kwargs):
-        return default
-    def ConfigDict(**kwargs):
-        return {}
+from typing import Any, List, Optional
+from backend.schemas._compat import BaseModel, Field
 
 
 class IndexJobBase(BaseModel):
@@ -35,13 +22,10 @@ class IndexJobBase(BaseModel):
 
 
 class IndexJobRead(IndexJobBase):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     initiated_by_user_id: Optional[str] = None
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
-
 
 
 class IndexJobDashboardStats(BaseModel):
@@ -57,3 +41,12 @@ class IndexJobDashboardStats(BaseModel):
 class IndexDashboardResponse(BaseModel):
     stats: IndexJobDashboardStats
     recent_jobs: List[IndexJobRead] = []
+
+    def __init__(self, **data: Any):
+        if "recent_jobs" in data and data["recent_jobs"] is not None:
+            data["recent_jobs"] = [
+                j if isinstance(j, (dict, IndexJobRead)) else IndexJobRead.model_validate(j)
+                for j in data["recent_jobs"]
+            ]
+        super().__init__(**data)
+

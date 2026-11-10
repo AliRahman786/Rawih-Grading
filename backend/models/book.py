@@ -34,6 +34,11 @@ class Book(TimeStampedModel):
     citations = relationship("Citation", back_populates="book")
     index_jobs = relationship("IndexJob", back_populates="book")
 
+    def __init__(self, **kwargs):
+        kwargs.setdefault("total_volumes", 1)
+        kwargs.setdefault("is_verified", False)
+        super().__init__(**kwargs)
+
     def __repr__(self) -> str:
         return f"<Book id={self.id} title={self.title_english} volumes={self.total_volumes}>"
 
@@ -71,6 +76,13 @@ class BookVolume(TimeStampedModel):
     pages = relationship("BookPage", back_populates="volume", cascade="all, delete-orphan", order_by="BookPage.pdf_page_number")
     citations = relationship("Citation", back_populates="volume")
 
+    def __init__(self, **kwargs):
+        kwargs.setdefault("total_pages", 0)
+        kwargs.setdefault("content_type", "application/pdf")
+        kwargs.setdefault("storage_backend", "google_cloud_storage")
+        kwargs.setdefault("processing_status", "PENDING")
+        super().__init__(**kwargs)
+
     def __repr__(self) -> str:
         return f"<BookVolume id={self.id} book_id={self.book_id} vol={self.volume_number} status={self.processing_status}>"
 
@@ -107,10 +119,20 @@ class BookPage(TimeStampedModel):
     volume = relationship("BookVolume", back_populates="pages")
     citations = relationship("Citation", back_populates="page")
 
+    def __init__(self, **kwargs):
+        kwargs.setdefault("character_count", 0)
+        kwargs.setdefault("quality_score", 100)
+        kwargs.setdefault("is_text_layer_valid", True)
+        kwargs.setdefault("extraction_method", "TEXT_LAYER")
+        kwargs.setdefault("ocr_confidence", 100)
+        kwargs.setdefault("needs_manual_review", False)
+        super().__init__(**kwargs)
+
     def __repr__(self) -> str:
         return (
             f"<BookPage id={self.id} volume_id={self.volume_id} "
             f"pdf_pg={self.pdf_page_number} printed_pg={self.printed_page_number} "
             f"method={self.extraction_method} review={self.needs_manual_review}>"
         )
+
 

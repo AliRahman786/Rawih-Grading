@@ -26,8 +26,14 @@ from backend.schemas.book import (
     BookProcessingStatusResponse,
     BookRead,
 )
+from backend.schemas.epub import (
+    CitationConnectionResponse,
+    CustomerLibraryBook,
+    CustomerLibraryBookVolume,
+)
 from backend.schemas.user import PdfPageViewerResponse, UserProfileResponse
 from backend.services.book_service import BookService
+from backend.services.citation_connection_service import CitationConnectionService
 from backend.services.storage_service import StorageService
 
 router = APIRouter()
@@ -304,3 +310,91 @@ def stream_pdf_volume(
         )
     except ImportError:
         return pdf_bytes
+
+
+@router.get(
+    "/library/customer",
+    response_model=List[CustomerLibraryBook],
+    summary="List Customer Digital Reading Library Books (PDF Only)",
+    description=(
+        "Image-Based PDF – Customer Library Only: Retrieves books available in the customer "
+        "digital reading library. PDFs are used exclusively for reading original manuscript pages, "
+        "completely separated from the EPUB search and indexing engine."
+    )
+)
+def list_customer_library_books(
+    db: Session = Depends(get_db)
+):
+    books = db.query(Book).all() if hasattr(db, "query") else []
+    result: List[CustomerLibraryBook] = []
+
+    for b in books:
+        vols = db.query(BookVolume).filter(BookVolume.book_id == b.id).order_by(BookVolume.volume_number).all()
+        # Filter for volumes that have a PDF reading copy
+        pdf_vols: List[CustomerLibraryBookVolume] = []
+        for v in vols:
+            has_pdf = bool(getattr(v, "pdf_storage_path", None) or getattr(v, "gcs_object_name", None))
+            deep_link = None
+            if has_pdf:
+                deep_link = StorageService.get_page_deep_link(
+                    book_id=b.id,
+                    volume_number=v.volume_number,
+                    pdf_page_number=1,
+                    pdf_storage_path=getattr(v, "pdf_storage_path", None),
+                    db=db,
+                    volume=v,
+                )
+            pdf_vols.append(
+                CustomerLibraryBookVolume(
+                    volume_number=v.volume_number,
+                    volume_title=getattr(v, "volume_title", None) or f"Volume {v.volume_number}",
+                    total_pages=int(getattr(v, "total_pages", 0) or 0),
+                    file_size_bytes=getattr(v, "file_size_bytes", None),
+                    pdf_url=deep_link,
+                    has_pdf=has_pdf,
+                )
+            )
+
+        result.append(
+            CustomerLibraryBook(
+                book_id=b.id,
+                title_arabic=b.title_arabic,
+                title_english=b.title_english,
+                author_arabic=b.author_arabic,
+                author_english=b.author_english,
+                death_year_hijri=getattr(b, "author_death_year_hijri", None),
+                description=getattr(b, "description", None),
+                total_volumes=int(getattr(b, "total_volumes", len(pdf_vols) or 1)),
+                available_volumes=pdf_vols,
+                has_pdf_copies=any(pv.has_pdf for pv in pdf_vols),
+            )
+        )
+
+    return result
+
+
+@router.get(
+    "/{book_id}/volumes/{volume_number}/resolve-citation",
+    response_model=CitationConnectionResponse,
+    summary="Resolve EPUB Citation to Original Physical PDF Page (With Uncertainty Detection)",
+    description=(
+        "Citation Connection: Uses EPUB references (book, volume, chapter, and printed page number) "
+        "to identify the corresponding PDF page in the Customer Library. Distinguishes printed page numbers "
+        "from PDF page indexes, flags uncertain page mappings instead of guessing, and never fabricates coordinates."
+    )
+)
+def resolve_epub_citation_to_pdf(
+    book_id: str,
+    volume_number: int,
+    printed_page: Optional[int] = Query(None, description="Printed physical page number from EPUB"),
+    chapter: Optional[str] = Query(None, description="Optional chapter heading from EPUB"),
+    db: Session = Depends(get_db),
+):
+    return CitationConnectionService.resolve_pdf_page_connection(
+        db=db,
+        book_id=book_id,
+        volume_number=volume_number,
+        printed_page_number=printed_page,
+        chapter_title=chapter,
+    )
+

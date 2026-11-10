@@ -1,21 +1,6 @@
 from datetime import datetime
-from typing import Optional, List
-
-try:
-    from pydantic import BaseModel, ConfigDict, Field
-except ImportError:
-    class BaseModel:
-        def __init__(self, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-        def model_dump(self):
-            return self.__dict__
-
-    def Field(default=None, **kwargs):
-        return default
-
-    def ConfigDict(**kwargs):
-        return {}
+from typing import Any, Optional, List
+from backend.schemas._compat import BaseModel, Field
 
 
 class BookVolumeBase(BaseModel):
@@ -35,8 +20,6 @@ class BookVolumeBase(BaseModel):
 
 
 class BookVolumeRead(BookVolumeBase):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     book_id: str
     created_at: Optional[datetime] = None
@@ -55,8 +38,6 @@ class BookPageBase(BaseModel):
 
 
 class BookPageRead(BookPageBase):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     book_id: str
     volume_id: str
@@ -88,8 +69,6 @@ class BookCreate(BookBase):
 
 
 class BookRead(BookBase):
-    model_config = ConfigDict(from_attributes=True)
-
     id: str
     created_at: Optional[datetime] = None
     updated_at: Optional[datetime] = None
@@ -97,6 +76,14 @@ class BookRead(BookBase):
 
 class BookDetailRead(BookRead):
     volumes: List[BookVolumeRead] = []
+
+    def __init__(self, **data: Any):
+        if "volumes" in data and data["volumes"] is not None:
+            data["volumes"] = [
+                v if isinstance(v, (dict, BookVolumeRead)) else BookVolumeRead.model_validate(v)
+                for v in data["volumes"]
+            ]
+        super().__init__(**data)
 
 
 class BookProcessingStatusResponse(BaseModel):
@@ -115,5 +102,14 @@ class BookProcessingStatusResponse(BaseModel):
     pages_needing_manual_review: int = 0
     error_message: Optional[str] = None
     volumes: List[BookVolumeRead] = []
+
+    def __init__(self, **data: Any):
+        if "volumes" in data and data["volumes"] is not None:
+            data["volumes"] = [
+                v if isinstance(v, (dict, BookVolumeRead)) else BookVolumeRead.model_validate(v)
+                for v in data["volumes"]
+            ]
+        super().__init__(**data)
+
 
 

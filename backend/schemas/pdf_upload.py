@@ -1,19 +1,6 @@
-from typing import List, Optional
+from typing import Any, List, Optional
+from backend.schemas._compat import BaseModel, ConfigDict, Field
 from backend.schemas.book import BookRead, BookVolumeRead
-
-try:
-    from pydantic import BaseModel, Field
-except ImportError:
-    class BaseModel:
-        def __init__(self, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-
-        def model_dump(self):
-            return self.__dict__
-
-    def Field(default=None, default_factory=None, **kwargs):
-        return default_factory() if default_factory is not None else default
 
 
 class PageValidationResult(BaseModel):
@@ -116,4 +103,12 @@ class PdfUploadResponse(BaseModel):
     statements_extracted: int = 0
     citations_verified: int = 0
     message: str = ""
+
+    def __init__(self, **data: Any):
+        if "book" in data and data["book"] is not None and not isinstance(data["book"], (dict, BookRead)):
+            data["book"] = BookRead.model_validate(data["book"])
+        if "volume" in data and data["volume"] is not None and not isinstance(data["volume"], (dict, BookVolumeRead)):
+            data["volume"] = BookVolumeRead.model_validate(data["volume"])
+        super().__init__(**data)
+
 

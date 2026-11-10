@@ -36,7 +36,8 @@ data class MainUiState(
   val networkError: String? = null,
   val apiBaseUrl: String = RawihRepository.apiBaseUrl.value,
   val pdfViewerData: PdfPageViewerData? = null,
-  val uploadStatusMessage: String? = null
+  val uploadStatusMessage: String? = null,
+  val customerLibrary: List<CustomerLibraryBook> = emptyList()
 )
 
 class MainViewModel : ViewModel() {
@@ -131,6 +132,12 @@ class MainViewModel : ViewModel() {
         _uiState.update { it.copy(apiBaseUrl = url) }
       }
     }
+
+    viewModelScope.launch {
+      RawihRepository.customerLibrary.collect { library ->
+        _uiState.update { it.copy(customerLibrary = library) }
+      }
+    }
   }
 
   fun setTab(tab: NavDestination) {
@@ -160,11 +167,18 @@ class MainViewModel : ViewModel() {
   fun refreshBackendData() {
     viewModelScope.launch {
       RawihRepository.fetchBooksFromApi()
+      RawihRepository.fetchCustomerLibrary()
       RawihRepository.fetchNarratorsFromApi()
       if (_uiState.value.userProfile?.isLoggedIn == true) {
         RawihRepository.refreshBookmarksFromApi()
         RawihRepository.refreshSearchHistoryFromApi()
       }
+    }
+  }
+
+  fun refreshCustomerLibrary() {
+    viewModelScope.launch {
+      RawihRepository.fetchCustomerLibrary()
     }
   }
 

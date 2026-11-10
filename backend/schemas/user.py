@@ -1,21 +1,6 @@
 from typing import Optional, List
 from datetime import datetime
-
-try:
-    from pydantic import BaseModel, ConfigDict, Field, EmailStr
-except ImportError:
-    class BaseModel:
-        def __init__(self, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-        def model_dump(self, **kwargs):
-            return self.__dict__
-
-    def Field(default=None, **kwargs):
-        return default
-
-    def ConfigDict(**kwargs):
-        return {}
+from backend.schemas._compat import BaseModel, ConfigDict, Field, EmailStr
 
 
 class UserBase(BaseModel):
@@ -65,6 +50,7 @@ class BookmarkRequest(BaseModel):
 
 class BookmarkResponse(BaseModel):
     id: str
+    user_id: Optional[str] = None
     narrator_id: str
     narrator_name_arabic: Optional[str] = None
     narrator_name_english: Optional[str] = None
@@ -81,6 +67,7 @@ class SearchHistoryCreateRequest(BaseModel):
 
 class SearchHistoryItemResponse(BaseModel):
     id: str
+    user_id: Optional[str] = None
     query_text: str
     query_language: str
     results_count: int

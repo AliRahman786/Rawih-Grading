@@ -1,19 +1,6 @@
 from datetime import datetime
-from typing import List, Optional
-
-try:
-    from pydantic import BaseModel, ConfigDict, Field
-except ImportError:
-    class BaseModel:
-        def __init__(self, **kwargs):
-            for k, v in kwargs.items():
-                setattr(self, k, v)
-        def model_dump(self):
-            return self.__dict__
-    def Field(default=None, **kwargs):
-        return default
-    def ConfigDict(**kwargs):
-        return {}
+from typing import Any, List, Optional
+from backend.schemas._compat import BaseModel, Field
 
 from backend.schemas.narrator import NarratorRead
 
@@ -22,8 +9,6 @@ class BookReferenceItem(BaseModel):
     """
     Source reference information for a retrieved passage from an indexed book volume.
     """
-    model_config = ConfigDict(from_attributes=True)
-
     page_id: str
     book_id: str
     book_title_arabic: str
@@ -36,6 +21,14 @@ class BookReferenceItem(BaseModel):
     highlighted_snippet: str
     relevance_score: float = Field(..., ge=0.0, le=1.0)
     match_type: str = Field(..., description="EXACT_PHRASE, NORMALIZED_ARABIC, PARTIAL_TOKEN, STATEMENT_CITATION")
+
+    chapter_title: Optional[str] = None
+    pdf_page_mapping_status: str = Field(
+        default="EXACT_MATCH",
+        description="EXACT_MATCH, UNCERTAIN_MAPPING, NO_PDF_AVAILABLE"
+    )
+    pdf_page_url: Optional[str] = None
+    pdf_view_available: bool = True
 
     # Associated scholarly statement details if linked
     scholar_name_arabic: Optional[str] = None
@@ -56,6 +49,11 @@ class NarratorSearchResult(BaseModel):
     references_count: int
     references: List[BookReferenceItem] = []
 
+    def __init__(self, **data: Any):
+        if "narrator" in data and data["narrator"] is not None and not isinstance(data["narrator"], (dict, NarratorRead)):
+            data["narrator"] = NarratorRead.model_validate(data["narrator"])
+        super().__init__(**data)
+
 
 class SearchEngineResponse(BaseModel):
     """
@@ -69,3 +67,4 @@ class SearchEngineResponse(BaseModel):
     page: int
     limit: int
     results: List[NarratorSearchResult] = []
+

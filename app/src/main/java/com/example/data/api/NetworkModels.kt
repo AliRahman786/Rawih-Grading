@@ -253,7 +253,11 @@ data class ApiBookReferenceItem(
   @param:Json(name = "scholar_name_english") val scholarNameEnglish: String? = null,
   @param:Json(name = "verdict_type") val verdictType: String? = null,
   @param:Json(name = "grade_term_arabic") val gradeTermArabic: String? = null,
-  @param:Json(name = "grade_term_english") val gradeTermEnglish: String? = null
+  @param:Json(name = "grade_term_english") val gradeTermEnglish: String? = null,
+  @param:Json(name = "chapter_title") val chapterTitle: String? = null,
+  @param:Json(name = "pdf_page_mapping_status") val pdfPageMappingStatus: String = "EXACT_MATCH",
+  @param:Json(name = "pdf_page_url") val pdfPageUrl: String? = null,
+  @param:Json(name = "pdf_view_available") val pdfViewAvailable: Boolean = true
 )
 
 @JsonClass(generateAdapter = true)
@@ -392,4 +396,43 @@ data class GeminiStructuredEvidenceResDto(
   @param:Json(name = "synthesis_summary") val synthesisSummary: String,
   @param:Json(name = "model_used") val modelUsed: String,
   @param:Json(name = "ai_boundary_disclaimer") val disclaimer: String = ""
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiCustomerVolume(
+  @param:Json(name = "volume_id") val volumeId: String,
+  @param:Json(name = "volume_number") val volumeNumber: Int,
+  @param:Json(name = "volume_title") val volumeTitle: String? = null,
+  @param:Json(name = "total_pages") val totalPages: Int = 0,
+  @param:Json(name = "file_size_formatted") val fileSizeFormatted: String = "0 MB",
+  @param:Json(name = "pdf_available") val pdfAvailable: Boolean = false,
+  @param:Json(name = "processing_status") val processingStatus: String = "READY"
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiCustomerBook(
+  @param:Json(name = "book_id") val bookId: String,
+  @param:Json(name = "title_arabic") val titleArabic: String,
+  @param:Json(name = "title_english") val titleEnglish: String,
+  @param:Json(name = "author_arabic") val authorArabic: String = "",
+  @param:Json(name = "author_english") val authorEnglish: String = "",
+  @param:Json(name = "death_year_hijri") val deathYearHijri: Int? = null,
+  @param:Json(name = "total_volumes") val totalVolumes: Int = 1,
+  @param:Json(name = "available_pdf_volumes_count") val availablePdfVolumesCount: Int = 0,
+  @param:Json(name = "volumes") val volumes: List<ApiCustomerVolume> = emptyList(),
+  @param:Json(name = "description_english") val descriptionEnglish: String? = null
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiCitationResolution(
+  @param:Json(name = "book_id") val bookId: String,
+  @param:Json(name = "book_title_arabic") val bookTitleArabic: String,
+  @param:Json(name = "volume_number") val volumeNumber: Int,
+  @param:Json(name = "printed_page_number") val printedPageNumber: Int,
+  @param:Json(name = "target_pdf_page_number") val targetPdfPageNumber: Int,
+  @param:Json(name = "mapping_status") val mappingStatus: String,
+  @param:Json(name = "pdf_available") val pdfAvailable: Boolean,
+  @param:Json(name = "total_pages") val totalPages: Int,
+  @param:Json(name = "advisory_message") val advisoryMessage: String,
+  @param:Json(name = "view_url") val viewUrl: String? = null
 )

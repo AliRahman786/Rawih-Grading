@@ -360,17 +360,45 @@ class TestSecondStageRepair(unittest.TestCase):
             self.assertEqual(book_status_resp.ocr_pages_processed, 1)
             self.assertEqual(book_status_resp.volumes[0].processing_status, "READY")
             self.assertEqual(book_status_resp.volumes[0].total_pages, 1)
+
+            # Also verify the independent worker service (`backend.workers.worker_service`)
+            # claims and drains queued 'pending' jobs without using FastAPI BackgroundTasks
+            from backend.workers.worker_service import drain_pending_jobs
+
+            staged_resp_v4, job_id_v4 = BookIndexingPipeline.stage_upload_for_background_indexing(
+                db=db,
+                book_in=book_in,
+                volume_number=4,
+                pdf_bytes=scanned_pdf,
+                filename="tahdhib_vol4_scanned.pdf",
+                explicit_book_id="book_bg_tahdhib",
+            )
+            self.assertEqual(staged_resp_v4.job_status, "pending")
+            drained_jobs = drain_pending_jobs(db=db, enable_ocr=True, retain_unreadable_pages_for_review=True)
+            self.assertEqual(len(drained_jobs), 1)
+            self.assertEqual(drained_jobs[0].id, job_id_v4)
+            self.assertEqual(drained_jobs[0].status, "completed")
+            self.assertEqual(drained_jobs[0].ocr_pages_processed, 1)
         finally:
             db.close()
 
-    def test_04_dockerfile_and_docker_compose_configuration(self):
+    def test_04_dockerfile_docker_compose_and_fastapi_startup(self):
         """
-        Verifies `/Dockerfile`, `/backend/Dockerfile`, and `/docker-compose.yml` contain:
-        - `tesseract-ocr`, `tesseract-ocr-ara`, `poppler-utils`, and `fonts-hosny-amiri`
-        - Build-time verification `tesseract --list-langs | grep -q "ara"`
-        - Non-root user setup (`USER rawih` or `USER appuser`)
-        - Cloud Run `$PORT` entrypoint and `alembic upgrade head` in `docker-compose.yml`
+        Verifies:
+        - `from backend.main import app` imports cleanly with zero `FastAPIError` on route registration.
+        - `/Dockerfile`, `/backend/Dockerfile`, `/backend/requirements.txt`, and `/docker-compose.yml` contain:
+          - `tesseract-ocr`, `tesseract-ocr-ara`, `poppler-utils`, and `fonts-hosny-amiri`
+          - `paddleocr` and `paddlepaddle` in `backend/requirements.txt`
+          - Build-time verification `tesseract --list-langs | grep -q "ara"`
+          - Non-root user setup (`USER rawih` or `USER appuser`)
+          - Dedicated `worker` service (`python -m backend.workers.worker_service`) in `docker-compose.yml`
         """
+        from backend.main import app
+
+        route_paths = {getattr(r, "path", "") for r in app.routes}
+        self.assertIn("/api/v1/admin/pdf/upload", route_paths)
+        self.assertIn("/api/v1/admin/indexing/upload", route_paths)
+
         for dockerfile_path in ("Dockerfile", "backend/Dockerfile"):
             self.assertTrue(os.path.exists(dockerfile_path), f"Missing {dockerfile_path}")
             with open(dockerfile_path, "r", encoding="utf-8") as f:
@@ -382,12 +410,130 @@ class TestSecondStageRepair(unittest.TestCase):
             self.assertTrue("USER appuser" in content or "USER rawih" in content)
             self.assertIn("backend.main:app", content)
 
+        self.assertTrue(os.path.exists("backend/requirements.txt"))
+        with open("backend/requirements.txt", "r", encoding="utf-8") as f:
+            req_content = f.read()
+        self.assertIn("pytesseract", req_content)
+        self.assertIn("paddleocr", req_content)
+        self.assertIn("paddlepaddle", req_content)
+
         self.assertTrue(os.path.exists("docker-compose.yml"))
         with open("docker-compose.yml", "r", encoding="utf-8") as f:
             compose_content = f.read()
         self.assertIn("alembic upgrade head", compose_content)
         self.assertIn("RAWIH_OCR_LANG: ara", compose_content)
+        self.assertIn("backend.workers.worker_service", compose_content)
+        self.assertIn("RAWIH_WORKER_MODE: external", compose_content)
+
+    def test_05_direct_page_search_orm_serialization_and_route_parity(self):
+        """
+        Verifies:
+        - `NarratorSearchEngine.execute_search` succeeds when no canonical narrator matches
+          and falls back to direct `book_pages` search (with timezone-aware `datetime.now(timezone.utc)`).
+        - Both `/api/v1/indexing/jobs/{job_id}` (Android client route) and `/api/v1/admin/indexing/jobs/{job_id}`
+          (admin dashboard route) are registered in FastAPI.
+        - Unflushed ORM objects (`IndexJob`, `Book`, `BookVolume`, `ScholarlyStatement`, `Citation`)
+          serialize cleanly into Pydantic response models with zero spurious `model_config` keys.
+        """
+        from backend.main import app
+        from backend.models.book import Book, BookVolume
+        from backend.models.index_job import IndexJob
+        from backend.models.statement import ScholarlyStatement, Citation
+        from backend.schemas.index_job import IndexDashboardResponse, IndexJobDashboardStats
+        from backend.schemas.book import BookDetailRead
+        from backend.schemas.statement import ScholarlyStatementRead
+
+        route_paths = {getattr(r, "path", "") for r in app.routes}
+        self.assertIn("/api/v1/indexing/jobs/{job_id}", route_paths)
+        self.assertIn("/api/v1/indexing/jobs/{job_id}/retry", route_paths)
+        self.assertIn("/api/v1/admin/indexing/jobs/{job_id}", route_paths)
+        self.assertIn("/api/v1/admin/indexing/jobs/{job_id}/retry", route_paths)
+
+        # Verify unflushed ORM serialization and absence of spurious 'model_config' key
+        unflushed_job = IndexJob(id="j_unflushed", book_id="b_unflushed")
+        dash = IndexDashboardResponse(
+            stats=IndexJobDashboardStats(total_jobs=1),
+            recent_jobs=[unflushed_job],
+        )
+        dash_dict = dash.model_dump()
+        self.assertEqual(dash_dict["recent_jobs"][0]["id"], "j_unflushed")
+        self.assertEqual(dash_dict["recent_jobs"][0]["status"], "pending")
+        self.assertNotIn("model_config", dash_dict["recent_jobs"][0])
+
+        unflushed_vol = BookVolume(id="v_unflushed", book_id="b_unflushed", volume_number=1)
+        detail = BookDetailRead(
+            id="b_unflushed",
+            title_arabic="الميزان",
+            title_english="Al-Mizan",
+            author_arabic="الذهبي",
+            author_english="Al-Dhahabi",
+            volumes=[unflushed_vol],
+        )
+        detail_dict = detail.model_dump()
+        self.assertNotIn("model_config", detail_dict)
+        self.assertNotIn("model_config", detail_dict["volumes"][0])
+
+        unflushed_cit = Citation(
+            id="c_unflushed",
+            statement_id="s_unflushed",
+            book_id="b_unflushed",
+            volume_id="v_unflushed",
+            page_id="p_unflushed",
+            volume_number=1,
+            pdf_page_number=5,
+            arabic_passage="قال ابن معين: ثقة",
+        )
+        stmt_read = ScholarlyStatementRead(
+            id="s_unflushed",
+            narrator_id="n_unflushed",
+            scholar_name_arabic="ابن معين",
+            scholar_name_english="Ibn Ma'in",
+            verdict_type="TA'DIL",
+            grade_term_arabic="ثقة",
+            grade_term_english="Thiqah",
+            statement_arabic="قال ابن معين: ثقة",
+            citations=[unflushed_cit],
+        )
+        stmt_dict = stmt_read.model_dump()
+        self.assertNotIn("model_config", stmt_dict)
+        self.assertNotIn("model_config", stmt_dict["citations"][0])
+
+        # Verify direct page search fallback (when no narrator matches query)
+        db = self.SessionTesting()
+        try:
+            scanned_pdf = _create_scanned_arabic_pdf_bytes([
+                "صفحة 145",
+                "ترجمة سفيان الثوري",
+                "قال أحمد بن حنبل: سفيان الثوري ثقة حافظ حجة إمام",
+            ])
+            book_in = BookCreate(
+                slug="rare-manuscript-search",
+                title_arabic="المخطوط النادر",
+                title_english="Rare Manuscript",
+                author_arabic="الحافظ",
+                author_english="Al-Hafiz",
+                total_volumes=1,
+            )
+            BookIndexingPipeline.run_indexing_pipeline(
+                db=db,
+                book_in=book_in,
+                volume_number=1,
+                pdf_bytes=scanned_pdf,
+                filename="rare.pdf",
+                explicit_book_id="book_rare_search",
+                enable_ocr=True,
+            )
+            search_resp = NarratorSearchEngine.execute_search(
+                db=db,
+                query="سفيان الثوري",
+                book_id="book_rare_search",
+            )
+            self.assertGreaterEqual(search_resp.total_references_found, 1)
+            self.assertEqual(search_resp.results[0].matched_type, "DIRECT_PAGE_MATCH")
+        finally:
+            db.close()
 
 
 if __name__ == "__main__":
     unittest.main()
+

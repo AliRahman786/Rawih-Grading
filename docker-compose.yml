@@ -35,6 +35,7 @@ services:
       RAWIH_USE_GCS: ${RAWIH_USE_GCS:-false}
       RAWIH_LOCAL_STORAGE_DIR: /tmp/rawih_local_storage
       RAWIH_OCR_LANG: ara
+      RAWIH_WORKER_MODE: external
       PORT: "${PORT:-8000}"
     command: >
       sh -c "alembic upgrade head &&
@@ -49,7 +50,32 @@ services:
       timeout: 5s
       retries: 5
 
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    container_name: rawihgrading-worker
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+      backend:
+        condition: service_healthy
+    environment:
+      ENVIRONMENT: ${ENVIRONMENT:-development}
+      DATABASE_URL: postgresql+psycopg2://${POSTGRES_USER:-rawih_user}:${POSTGRES_PASSWORD:-rawih_local_pg_pass}@postgres:5432/${POSTGRES_DB:-rawihgrading_db}
+      SECRET_KEY: ${SECRET_KEY:-rawih_compose_dev_secret_key_at_least_32_characters_long}
+      GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
+      GCS_BUCKET_NAME: ${GCS_BUCKET_NAME:-rawih-books-bucket}
+      RAWIH_USE_GCS: ${RAWIH_USE_GCS:-false}
+      RAWIH_LOCAL_STORAGE_DIR: /tmp/rawih_local_storage
+      RAWIH_OCR_LANG: ara
+      RAWIH_WORKER_POLL_SECONDS: "${RAWIH_WORKER_POLL_SECONDS:-2.0}"
+    command: >
+      sh -c "exec python -m backend.workers.worker_service --poll-interval $${RAWIH_WORKER_POLL_SECONDS:-2.0}"
+    volumes:
+      - rawih_pdf_storage:/tmp/rawih_local_storage
+
 volumes:
   rawih_pgdata:
   rawih_pdf_storage:
-

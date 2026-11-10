@@ -44,9 +44,11 @@ except ImportError:
     class Citation(_BaseDummyEntity): pass
 
 from backend.schemas.book import BookCreate
+from backend.schemas.epub import EpubUploadResponse
 from backend.schemas.pdf_upload import PdfUploadResponse, PdfValidationReport
 from backend.services.arabic_normalizer import ArabicTextNormalizer
 from backend.services.citation_verifier import CitationVerificationService
+from backend.services.epub_service import EpubService
 from backend.services.pdf_validator import PdfValidationService
 from backend.services.statement_extractor import ScholarlyStatementExtractionService
 from backend.services.storage_service import StorageService
@@ -852,3 +854,260 @@ class BookIndexingPipeline:
             },
             "recent_jobs": recent_jobs
         }
+
+    @classmethod
+    def index_epub_volume(
+        cls,
+        db: Session,
+        epub_bytes: bytes,
+        title_arabic: str,
+        title_english: str,
+        author_arabic: str,
+        author_english: str,
+        volume_number: int = 1,
+        book_id: Optional[str] = None,
+        author_death_year_hijri: Optional[int] = None,
+        user_id: Optional[str] = None,
+    ) -> EpubUploadResponse:
+        """
+        EPUB – Search Engine Only:
+        - EPUB is the EXCLUSIVE source for text extraction, indexing, and narrator search.
+        - Extracts Arabic text, chapter headings, and original printed page numbers.
+        - Uses manually entered book metadata (title, author, volume number).
+        - Indexes into BookPage with extraction_method='EPUB'.
+        - Identifies narrators and scholarly statements for narrator search and AI analysis.
+        - Never fabricates text or page numbers.
+        """
+        report = EpubService.validate_and_extract_epub(
+            epub_bytes=epub_bytes,
+            manual_title=title_arabic,
+            manual_author=author_arabic,
+        )
+
+        if report.status == "REJECTED":
+            reasons = "; ".join(report.rejection_reasons)
+            raise ValueError(f"EPUB validation rejected: {reasons}")
+
+        # Resolve or create Book
+        resolved_book_id = book_id or _slugify(title_english)
+        book = db.query(Book).filter(Book.id == resolved_book_id).first()
+        if not book:
+            book = db.query(Book).filter(Book.slug == _slugify(title_english)).first()
+
+        if not book:
+            book = Book(
+                id=resolved_book_id,
+                slug=_slugify(title_english),
+                title_arabic=title_arabic.strip(),
+                title_english=title_english.strip(),
+                author_arabic=author_arabic.strip(),
+                author_english=author_english.strip(),
+                author_death_year_hijri=author_death_year_hijri,
+                total_volumes=max(1, volume_number),
+                is_verified=True,
+            )
+            db.add(book)
+            db.flush()
+        else:
+            if volume_number > int(getattr(book, "total_volumes", 1) or 1):
+                book.total_volumes = volume_number
+            book.is_verified = True
+            db.flush()
+
+        # Resolve or create BookVolume for this EPUB
+        volume = db.query(BookVolume).filter(
+            BookVolume.book_id == book.id,
+            BookVolume.volume_number == volume_number,
+        ).first()
+
+        if not volume:
+            volume = BookVolume(
+                id=str(uuid.uuid4()),
+                book_id=book.id,
+                volume_number=volume_number,
+                volume_title=f"Volume {volume_number}",
+                total_pages=len(report.pages),
+                content_type="application/epub+zip",
+                storage_backend="epub_search_index",
+                processing_status="INDEXED",
+            )
+            db.add(volume)
+            db.flush()
+        else:
+            volume.total_pages = len(report.pages)
+            volume.content_type = "application/epub+zip"
+            volume.processing_status = "INDEXED"
+            db.flush()
+
+        # Clear existing EPUB pages if re-indexing
+        try:
+            db.query(BookPage).filter(BookPage.volume_id == volume.id).delete(synchronize_session=False)
+        except Exception:
+            db.query(BookPage).filter(BookPage.volume_id == volume.id).delete()
+        db.flush()
+
+        total_statements = 0
+        total_citations = 0
+        narrators_seen = set()
+
+        # Index each EPUB page / chapter segment
+        for page_data in report.pages:
+            book_page = BookPage(
+                id=str(uuid.uuid4()),
+                book_id=book.id,
+                volume_id=volume.id,
+                pdf_page_number=page_data.page_index,
+                printed_page_number=page_data.printed_page_number,
+                page_text_arabic=page_data.text_arabic,
+                searchable_text=page_data.searchable_text,
+                character_count=page_data.character_count,
+                quality_score=100,
+                is_text_layer_valid=True,
+                extraction_method="EPUB",
+                ocr_confidence=100,
+                needs_manual_review=False,
+            )
+            db.add(book_page)
+            db.flush()
+
+            # Identify narrator and scholarly statements
+            matched_narrator = cls._match_narrator_on_page(
+                db=db,
+                page_text_arabic=page_data.text_arabic,
+                searchable_text=page_data.searchable_text,
+            )
+            if matched_narrator:
+                narrators_seen.add(getattr(matched_narrator, "id", None))
+                stmt_cnt, cit_cnt = cls._extract_and_verify_page_statements(
+                    db=db,
+                    book=book,
+                    volume=volume,
+                    page=book_page,
+                    logs=[],
+                )
+                total_statements += stmt_cnt
+                total_citations += cit_cnt
+
+        db.commit()
+
+        return EpubUploadResponse(
+            book_id=book.id,
+            volume_id=volume.id,
+            volume_number=volume_number,
+            title_arabic=book.title_arabic,
+            title_english=book.title_english,
+            author_arabic=book.author_arabic,
+            author_english=book.author_english,
+            total_pages_indexed=len(report.pages),
+            chapters_indexed=len(report.chapters_detected),
+            narrators_matched=len(narrators_seen),
+            statements_extracted=total_statements,
+            citations_recorded=total_citations,
+            status="INDEXED",
+            message=f"Indexed {len(report.pages)} EPUB pages across {len(report.chapters_detected)} chapters into the search engine.",
+            indexed_at=datetime.now(timezone.utc),
+        )
+
+    @classmethod
+    def save_pdf_to_customer_library(
+        cls,
+        db: Session,
+        pdf_bytes: bytes,
+        title_arabic: str,
+        title_english: str,
+        author_arabic: str,
+        author_english: str,
+        volume_number: int = 1,
+        book_id: Optional[str] = None,
+        filename: Optional[str] = None,
+        author_death_year_hijri: Optional[int] = None,
+    ) -> BookVolume:
+        """
+        Image-Based PDF – Customer Library Only:
+        - PDFs are stored EXCLUSIVELY for digital reading in the customer library.
+        - Does NOT run OCR or extract text into BookPage for search!
+        - Maintains complete architectural separation from the search engine.
+        """
+        resolved_book_id = book_id or _slugify(title_english)
+        resolved_filename = filename or f"{resolved_book_id}_vol_{volume_number}.pdf"
+
+        # Determine total page count of PDF without OCR
+        total_pages = 0
+        try:
+            from backend.services.pdf_validator import PdfValidationService
+            report = PdfValidationService.validate_text_pdf(pdf_bytes, filename=resolved_filename)
+            total_pages = report.total_pages
+        except Exception:
+            total_pages = 0
+
+        # Store PDF in StorageService (GCS or local storage)
+        stored_meta = StorageService.upload_pdf_volume(
+            book_id=resolved_book_id,
+            volume_number=volume_number,
+            pdf_bytes=pdf_bytes,
+            original_filename=resolved_filename,
+            processing_status="READY",
+            db=db,
+            require_gcs=False,
+        )
+
+        book = db.query(Book).filter(Book.id == resolved_book_id).first()
+        if not book:
+            book = db.query(Book).filter(Book.slug == _slugify(title_english)).first()
+
+        if not book:
+            book = Book(
+                id=resolved_book_id,
+                slug=_slugify(title_english),
+                title_arabic=title_arabic.strip(),
+                title_english=title_english.strip(),
+                author_arabic=author_arabic.strip(),
+                author_english=author_english.strip(),
+                author_death_year_hijri=author_death_year_hijri,
+                total_volumes=max(1, volume_number),
+                is_verified=True,
+            )
+            db.add(book)
+            db.flush()
+        else:
+            if volume_number > int(getattr(book, "total_volumes", 1) or 1):
+                book.total_volumes = volume_number
+            db.flush()
+
+        volume = db.query(BookVolume).filter(
+            BookVolume.book_id == book.id,
+            BookVolume.volume_number == volume_number,
+        ).first()
+
+        if not volume:
+            volume = BookVolume(
+                id=str(uuid.uuid4()),
+                book_id=book.id,
+                volume_number=volume_number,
+                volume_title=f"Volume {volume_number}",
+                total_pages=total_pages or getattr(stored_meta, "total_pages", 0) or 0,
+                gcs_bucket_name=getattr(stored_meta, "gcs_bucket_name", None),
+                gcs_object_name=getattr(stored_meta, "storage_object_path", None),
+                pdf_storage_path=getattr(stored_meta, "storage_object_path", None),
+                original_filename=resolved_filename,
+                content_type="application/pdf",
+                storage_backend=getattr(stored_meta, "storage_backend", "google_cloud_storage"),
+                file_size_bytes=len(pdf_bytes),
+                pdf_sha256=getattr(stored_meta, "sha256_checksum", None),
+                processing_status="READY",
+                uploaded_at=datetime.now(timezone.utc),
+            )
+            db.add(volume)
+        else:
+            volume.pdf_storage_path = getattr(stored_meta, "storage_object_path", volume.pdf_storage_path)
+            volume.original_filename = resolved_filename
+            volume.total_pages = total_pages or volume.total_pages
+            volume.file_size_bytes = len(pdf_bytes)
+            volume.pdf_sha256 = getattr(stored_meta, "sha256_checksum", volume.pdf_sha256)
+            volume.processing_status = "READY"
+            volume.uploaded_at = datetime.now(timezone.utc)
+
+        db.commit()
+        db.refresh(volume)
+        return volume
+

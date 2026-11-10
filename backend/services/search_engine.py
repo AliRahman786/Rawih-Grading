@@ -1,3 +1,4 @@
+from datetime import datetime, timezone
 import logging
 import re
 from typing import Dict, List, Optional, Tuple
@@ -179,8 +180,8 @@ class NarratorSearchEngine:
                     canonical_name_arabic=raw_query if has_arabic else raw_query,
                     canonical_name_english=raw_query if not has_arabic else "Direct Text Search",
                     tabaqah="Direct Manuscript Query",
-                    created_at=datetime.utcnow(),
-                    updated_at=datetime.utcnow()
+                    created_at=datetime.now(timezone.utc),
+                    updated_at=datetime.now(timezone.utc)
                 )
                 narrator_results.append(
                     NarratorSearchResult(
@@ -254,6 +255,9 @@ class NarratorSearchEngine:
 
         for cit, stmt, bk, vol, pg in citation_rows:
             snippet = extract_highlighted_snippet(cit.arabic_passage or pg.page_text_arabic, raw_query)
+            pdf_has_file = bool(vol.pdf_storage_path or vol.gcs_object_name)
+            p_num = cit.printed_page_number or pg.printed_page_number
+            mapping_status = "EXACT_MATCH" if (pdf_has_file and p_num and p_num > 0) else ("UNCERTAIN_MAPPING" if pdf_has_file else "NO_PDF_AVAILABLE")
             references.append(
                 BookReferenceItem(
                     page_id=pg.id,
@@ -263,7 +267,9 @@ class NarratorSearchEngine:
                     volume_id=vol.id,
                     volume_number=cit.volume_number,
                     pdf_page_number=cit.pdf_page_number,
-                    printed_page_number=cit.printed_page_number or pg.printed_page_number,
+                    printed_page_number=p_num,
+                    pdf_page_mapping_status=mapping_status,
+                    pdf_view_available=pdf_has_file,
                     original_arabic_passage=cit.arabic_passage,
                     highlighted_snippet=snippet,
                     relevance_score=1.0,
@@ -302,6 +308,8 @@ class NarratorSearchEngine:
                 if pg.id in existing_page_ids:
                     continue
                 snippet = extract_highlighted_snippet(pg.page_text_arabic, narrator.canonical_name_arabic)
+                pdf_has_file = bool(vol.pdf_storage_path or vol.gcs_object_name)
+                mapping_status = "EXACT_MATCH" if (pdf_has_file and pg.printed_page_number and pg.printed_page_number > 0) else ("UNCERTAIN_MAPPING" if pdf_has_file else "NO_PDF_AVAILABLE")
                 references.append(
                     BookReferenceItem(
                         page_id=pg.id,
@@ -312,6 +320,8 @@ class NarratorSearchEngine:
                         volume_number=vol.volume_number,
                         pdf_page_number=pg.pdf_page_number,
                         printed_page_number=pg.printed_page_number,
+                        pdf_page_mapping_status=mapping_status,
+                        pdf_view_available=pdf_has_file,
                         original_arabic_passage=pg.page_text_arabic[:350],
                         highlighted_snippet=snippet,
                         relevance_score=0.85,
@@ -364,6 +374,8 @@ class NarratorSearchEngine:
         results = []
         for pg, bk, vol in rows:
             snippet = extract_highlighted_snippet(pg.page_text_arabic, raw_query)
+            pdf_has_file = bool(vol.pdf_storage_path or vol.gcs_object_name)
+            mapping_status = "EXACT_MATCH" if (pdf_has_file and pg.printed_page_number and pg.printed_page_number > 0) else ("UNCERTAIN_MAPPING" if pdf_has_file else "NO_PDF_AVAILABLE")
             results.append(
                 BookReferenceItem(
                     page_id=pg.id,
@@ -374,6 +386,8 @@ class NarratorSearchEngine:
                     volume_number=vol.volume_number,
                     pdf_page_number=pg.pdf_page_number,
                     printed_page_number=pg.printed_page_number,
+                    pdf_page_mapping_status=mapping_status,
+                    pdf_view_available=pdf_has_file,
                     original_arabic_passage=pg.page_text_arabic[:400],
                     highlighted_snippet=snippet,
                     relevance_score=rel_score,

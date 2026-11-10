@@ -47,7 +47,48 @@ data class Evaluation(
   val bookTitleEnglish: String,
   val volume: Int,
   val page: Int,
-  val verificationStatus: SourceVerificationStatus = SourceVerificationStatus.VERIFIED_SOURCE
+  val verificationStatus: SourceVerificationStatus = SourceVerificationStatus.VERIFIED_SOURCE,
+  val bookId: String = "",
+  val chapterTitle: String = "",
+  val printedPageNumber: Int? = null,
+  val pdfPageMappingStatus: String = "EXACT_MATCH", // EXACT_MATCH, UNCERTAIN_MAPPING, NO_PDF_AVAILABLE
+  val pdfViewAvailable: Boolean = true
+)
+
+data class CustomerLibraryBookVolume(
+  val volumeId: String,
+  val volumeNumber: Int,
+  val volumeTitle: String,
+  val totalPages: Int,
+  val fileSizeFormatted: String,
+  val pdfAvailable: Boolean,
+  val processingStatus: String
+)
+
+data class CustomerLibraryBook(
+  val bookId: String,
+  val titleArabic: String,
+  val titleEnglish: String,
+  val authorArabic: String,
+  val authorEnglish: String,
+  val deathYearHijri: Int,
+  val totalVolumes: Int,
+  val availablePdfVolumesCount: Int,
+  val volumes: List<CustomerLibraryBookVolume> = emptyList(),
+  val descriptionEnglish: String = ""
+)
+
+data class CitationResolution(
+  val bookId: String,
+  val bookTitleArabic: String,
+  val volumeNumber: Int,
+  val printedPageNumber: Int,
+  val targetPdfPageNumber: Int,
+  val mappingStatus: String, // EXACT_MATCH, UNCERTAIN_MAPPING, NO_PDF_AVAILABLE
+  val pdfAvailable: Boolean,
+  val totalPages: Int,
+  val advisoryMessage: String,
+  val viewUrl: String? = null
 )
 
 data class Narrator(

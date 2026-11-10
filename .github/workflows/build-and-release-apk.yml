@@ -128,9 +128,35 @@ jobs:
 
           echo "KEYSTORE_PATH=${KEYSTORE_FILE}" >> "$GITHUB_ENV"
 
+      - name: Install Backend OCR & Python Test Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            tesseract-ocr \
+            tesseract-ocr-ara \
+            tesseract-ocr-eng \
+            poppler-utils \
+            fonts-hosny-amiri \
+            libraqm0
+          python3 -m pip install --upgrade pip
+          python3 -m pip install \
+            fastapi \
+            uvicorn \
+            pydantic \
+            pydantic-settings \
+            sqlalchemy \
+            alembic \
+            httpx \
+            Pillow \
+            pytesseract \
+            pdf2image \
+            python-multipart \
+            pytest
+
       - name: Run Backend & Android Unit Verification Tests
         run: |
           python3 -m unittest discover -s backend/tests -p "test_*.py"
+          pytest backend/tests -v
           ./gradlew :app:testDebugUnitTest \
             --tests "com.example.ExampleUnitTest" \
             --tests "com.example.ExampleRobolectricTest" \

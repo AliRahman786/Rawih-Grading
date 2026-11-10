@@ -19,7 +19,8 @@ except ImportError:
     Book = BookPage = BookVolume = None
 
 from backend.api.v1.endpoints.auth import require_admin
-from backend.schemas.book import BookCreate
+from backend.schemas.book import BookCreate, BookVolumeRead
+from backend.schemas.epub import EpubUploadResponse
 from backend.schemas.pdf_upload import (
     PdfUploadMetadata,
     PdfUploadResponse,
@@ -109,6 +110,16 @@ async def validate_pdf_dry_run(
 validate_pdf_only = validate_pdf_dry_run
 
 
+import os
+
+
+def _unwrap_form(val, default=None):
+    """Unwraps FastAPI Form(...) default objects when endpoint functions are invoked directly in unit tests."""
+    if val is None or isinstance(val, (str, int, float, bool)):
+        return val
+    return getattr(val, "default", default)
+
+
 @router.post(
     "/upload",
     response_model=PdfUploadResponse,
@@ -141,7 +152,7 @@ async def upload_and_index_pdf(
     enable_ocr: bool = Form(True, description="Enable Arabic OCR on scanned or mixed pages"),
     retain_unreadable_pages_for_review: bool = Form(False, description="Retain unreadable scanned pages flagged for manual review"),
     run_in_background: bool = Form(False, description="Stage upload in GCS and execute OCR/indexing in a background worker"),
-    background_tasks: Optional[BackgroundTasks] = None,
+    background_tasks: BackgroundTasks = BackgroundTasks(),
     current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
@@ -151,6 +162,27 @@ async def upload_and_index_pdf(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded file must have a valid filename.",
         )
+
+    book_id = _unwrap_form(book_id, None)
+    title_arabic = _unwrap_form(title_arabic, None)
+    book_title_arabic = _unwrap_form(book_title_arabic, None)
+    title_english = _unwrap_form(title_english, None)
+    book_title_english = _unwrap_form(book_title_english, None)
+    author_arabic = _unwrap_form(author_arabic, "")
+    author_english = _unwrap_form(author_english, "")
+    volume_number = _unwrap_form(volume_number, 1)
+    number_of_volumes = _unwrap_form(number_of_volumes, 1)
+    total_volumes = _unwrap_form(total_volumes, None)
+    author_death_year_hijri = _unwrap_form(author_death_year_hijri, None)
+    publisher = _unwrap_form(publisher, None)
+    editor = _unwrap_form(editor, None)
+    edition = _unwrap_form(edition, None)
+    publication_year = _unwrap_form(publication_year, None)
+    copyright_info = _unwrap_form(copyright_info, None)
+    description = _unwrap_form(description, None)
+    enable_ocr = bool(_unwrap_form(enable_ocr, True))
+    retain_unreadable_pages_for_review = bool(_unwrap_form(retain_unreadable_pages_for_review, False))
+    run_in_background = bool(_unwrap_form(run_in_background, False))
 
     resolved_title_arabic = (title_arabic or book_title_arabic or "").strip()
     resolved_title_english = (title_english or book_title_english or "").strip()
@@ -208,7 +240,6 @@ async def upload_and_index_pdf(
 
     try:
         if run_in_background:
-            from backend.workers.tasks import execute_pdf_indexing_job
             staged_resp, job_id = BookIndexingPipeline.stage_upload_for_background_indexing(
                 db=db,
                 book_in=book_in,
@@ -218,7 +249,12 @@ async def upload_and_index_pdf(
                 initiated_by_user_id=current_admin.id,
                 explicit_book_id=book_id,
             )
-            if background_tasks is not None and hasattr(background_tasks, "add_task"):
+            # In external worker mode (default for multi-container production), the independent
+            # worker service (`python -m backend.workers.worker_service`) claims and processes
+            # 'pending' IndexJob records from PostgreSQL. In 'inline' mode, fallback to BackgroundTasks.
+            worker_mode = os.getenv("RAWIH_WORKER_MODE", "external").strip().lower()
+            if worker_mode == "inline" and background_tasks is not None and hasattr(background_tasks, "add_task"):
+                from backend.workers.tasks import execute_pdf_indexing_job
                 background_tasks.add_task(
                     execute_pdf_indexing_job,
                     job_id=job_id,
@@ -259,3 +295,121 @@ async def upload_and_index_pdf(
 
 
 upload_and_process_pdf = upload_and_index_pdf
+
+
+@router.post(
+    "/epub/upload",
+    response_model=EpubUploadResponse,
+    status_code=status.HTTP_201_CREATED,
+    summary="Index Arabic EPUB Book for Search Engine (Admin Only)",
+    description=(
+        "EPUB – Search Engine Only: Uploads and indexes an Arabic EPUB file. "
+        "Extracts Arabic text, chapter headings, and printed page numbers. "
+        "Indexes content for narrator search and AI analysis. "
+        "Uses manually entered book metadata (title, author, volume number)."
+    )
+)
+async def upload_and_index_epub(
+    file: UploadFile = File(..., description="Arabic reference book EPUB file"),
+    title_arabic: str = Form(..., description="Canonical Arabic title"),
+    title_english: str = Form(..., description="English transliterated title"),
+    author_arabic: str = Form(..., description="Author's name in Arabic"),
+    author_english: str = Form(..., description="Author's name in English"),
+    volume_number: int = Form(1, description="Volume number of multi-volume work"),
+    book_id: Optional[str] = Form(None, description="Optional explicit book slug or ID"),
+    author_death_year_hijri: Optional[int] = Form(None, description="Author death year (Hijri)"),
+    current_admin: UserProfileResponse = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    filename = getattr(file, "filename", None) or "book.epub"
+    if not (filename.lower().endswith(".epub") or filename.lower().endswith(".zip")):
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded file must be a valid .epub archive.",
+        )
+
+    file_bytes = await read_upload_file_chunked(file)
+    if not file_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded EPUB file is empty.",
+        )
+
+    try:
+        return BookIndexingPipeline.index_epub_volume(
+            db=db,
+            epub_bytes=file_bytes,
+            title_arabic=title_arabic,
+            title_english=title_english,
+            author_arabic=author_arabic,
+            author_english=author_english,
+            volume_number=volume_number,
+            book_id=book_id,
+            author_death_year_hijri=author_death_year_hijri,
+            user_id=getattr(current_admin, "id", None),
+        )
+    except ValueError as val_err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(val_err),
+        )
+    except Exception as exc:
+        logger.error(f"Failed to index EPUB '{filename}': {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to index EPUB volume: {str(exc)}",
+        )
+
+
+@router.post(
+    "/library",
+    response_model=BookVolumeRead,
+    status_code=status.HTTP_201_CREATED,
+    summary="Upload PDF to Customer Library (Digital Reading Only, No OCR)",
+    description=(
+        "Image-Based PDF – Customer Library Only: Uploads an original reference PDF exclusively "
+        "for digital reading. Does NOT process PDF through OCR or include its content in the "
+        "narrator search engine. Keeps PDFs separate from the search and indexing pipeline."
+    )
+)
+async def upload_pdf_to_customer_library(
+    file: UploadFile = File(..., description="Arabic reference book PDF for customer digital reading"),
+    title_arabic: str = Form(..., description="Canonical Arabic title"),
+    title_english: str = Form(..., description="English transliterated title"),
+    author_arabic: str = Form(..., description="Author's name in Arabic"),
+    author_english: str = Form(..., description="Author's name in English"),
+    volume_number: int = Form(1, description="Volume number"),
+    book_id: Optional[str] = Form(None, description="Optional book slug/ID"),
+    author_death_year_hijri: Optional[int] = Form(None, description="Author death year (Hijri)"),
+    current_admin: UserProfileResponse = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    filename = getattr(file, "filename", None) or "volume.pdf"
+    file_bytes = await read_upload_file_chunked(file)
+    if not file_bytes:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Uploaded PDF file is empty.",
+        )
+
+    try:
+        volume = BookIndexingPipeline.save_pdf_to_customer_library(
+            db=db,
+            pdf_bytes=file_bytes,
+            title_arabic=title_arabic,
+            title_english=title_english,
+            author_arabic=author_arabic,
+            author_english=author_english,
+            volume_number=volume_number,
+            book_id=book_id,
+            filename=filename,
+            author_death_year_hijri=author_death_year_hijri,
+        )
+        return BookVolumeRead.model_validate(volume)
+    except Exception as exc:
+        logger.error(f"Failed to store PDF for customer library '{filename}': {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to save PDF to Customer Library: {str(exc)}",
+        )
+

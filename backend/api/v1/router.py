@@ -34,4 +34,6 @@ api_v1_router.include_router(narrators.router, prefix="/narrators", tags=["Narra
 api_v1_router.include_router(books.router, prefix="/books", tags=["Books"])
 api_v1_router.include_router(admin_upload.router, prefix="/admin/pdf", tags=["Admin PDF Upload"])
 api_v1_router.include_router(indexing.router, prefix="/admin/indexing", tags=["Indexing Dashboard & Jobs"])
+api_v1_router.include_router(indexing.router, prefix="/indexing", tags=["Indexing Jobs (Client)"])
+
 
