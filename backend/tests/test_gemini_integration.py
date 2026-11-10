@@ -1,6 +1,7 @@
 import os
 import sys
 import unittest
+import uuid
 sys.path.insert(0, os.path.abspath("."))
 
 from backend.services.gemini_service import GeminiIntegrationService, mask_api_key
@@ -19,13 +20,14 @@ class TestGeminiIntegration(unittest.TestCase):
     """
 
     def setUp(self):
-        self.session_id = f"test_session_{id(self)}"
+        self.session_id = f"test_session_{uuid.uuid4().hex}"
         # Clear mock transport by default
         GeminiIntegrationService._mock_transport = None
 
     def tearDown(self):
         GeminiIntegrationService.disconnect(self.session_id)
         GeminiIntegrationService._mock_transport = None
+        GeminiIntegrationService._sessions.pop(self.session_id, None)
 
     def test_key_masking_security(self):
         raw_key = "AIzaSyB3489024890284092482abcdef"

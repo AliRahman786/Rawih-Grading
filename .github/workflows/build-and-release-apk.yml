@@ -151,7 +151,10 @@ jobs:
             pytesseract \
             pdf2image \
             python-multipart \
-            pytest
+            pytest \
+            pytest-asyncio \
+            python-dotenv \
+            pymupdf
 
       - name: Run Backend & Android Unit Verification Tests
         run: |
@@ -161,6 +164,7 @@ jobs:
             --tests "com.example.ExampleUnitTest" \
             --tests "com.example.ExampleRobolectricTest" \
             --tests "com.example.RawihViewModelTest" \
+            --tests "com.example.EpubProcessingServiceTest" \
             --no-daemon --no-configuration-cache
 
       - name: Build Debug & Signed Release APKs
@@ -211,6 +215,8 @@ jobs:
 
       - name: Create GitHub Release & Attach APKs
         uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
           tag_name: ${{ steps.prepare_assets.outputs.tag_name }}
           target_commitish: ${{ github.sha }}
