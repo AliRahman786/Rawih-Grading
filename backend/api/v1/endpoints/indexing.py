@@ -134,18 +134,21 @@ def get_indexing_job_details(
 @router.post(
     "/jobs/{job_id}/retry",
     response_model=IndexJobRead,
-    summary="Retry Failed Indexing Job",
-    description="Allows administrator to re-run a failed or incomplete indexing job by re-providing the volume PDF."
+    summary="Retry Failed or Pending Indexing Job",
+    description="Retries a failed or incomplete indexing job using its persisted PDF in storage or an optional replacement PDF."
 )
 async def retry_indexing_job(
     job_id: str,
-    file: UploadFile = File(..., description="Original volume PDF file"),
+    file: Optional[UploadFile] = File(None, description="Optional replacement volume PDF file"),
     current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db)
 ):
     """
     Retries an indexing job that encountered an error or needs re-extraction.
+    If no file is uploaded, reads the durable PDF from StorageService.
     """
+    from backend.workers.tasks import execute_pdf_indexing_job
+
     job = db.query(IndexJob).filter(IndexJob.id == job_id).first()
     if not job:
         raise HTTPException(
@@ -153,12 +156,17 @@ async def retry_indexing_job(
             detail=f"IndexJob '{job_id}' not found."
         )
 
-    pdf_bytes = await read_upload_file_chunked(file)
+    pdf_bytes = None
+    if file is not None and getattr(file, "filename", None):
+        pdf_bytes = await read_upload_file_chunked(file)
+
     try:
-        updated_job = BookIndexingPipeline.retry_failed_job(
-            db=db,
+        updated_job = execute_pdf_indexing_job(
             job_id=job_id,
-            pdf_bytes=pdf_bytes
+            db=db,
+            pdf_bytes=pdf_bytes,
+            enable_ocr=True,
+            retain_unreadable_pages_for_review=True,
         )
         return updated_job
     except Exception as e:
@@ -166,3 +174,18 @@ async def retry_indexing_job(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Failed to retry indexing job: {str(e)}"
         )
+
+
+@router.post(
+    "/jobs/recover",
+    response_model=List[str],
+    summary="Recover Interrupted Indexing Jobs",
+    description="Resumes any 'pending' or 'processing' indexing jobs interrupted by a backend restart."
+)
+def recover_interrupted_indexing_jobs(
+    current_admin: UserProfileResponse = Depends(require_admin),
+    db: Session = Depends(get_db)
+):
+    from backend.workers.tasks import recover_incomplete_jobs
+    return recover_incomplete_jobs(db=db, enable_ocr=True, retain_unreadable_pages_for_review=True)
+

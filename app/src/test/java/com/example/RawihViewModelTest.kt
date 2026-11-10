@@ -212,4 +212,67 @@ class RawihViewModelTest {
     val sentinelRejected = ApiClient.validateBaseUrl(ApiClient.UNCONFIGURED_SENTINEL, enforceProductionRules = false)
     assertTrue("UNCONFIGURED_API_BASE_URL sentinel must be rejected", sentinelRejected.isFailure)
   }
+
+  @Test
+  fun testIndexingJobStatusAndOcrMetadataDeserialization() {
+    val moshi = com.squareup.moshi.Moshi.Builder().build()
+    val jobAdapter = moshi.adapter(com.example.data.api.ApiIndexJobStatus::class.java)
+    val jobJson = """
+      {
+        "id": "job_ocr_145",
+        "book_id": "book_scanned_jarh_1",
+        "volume_id": "vol_1",
+        "status": "completed",
+        "retry_count": 1,
+        "max_retries": 3,
+        "total_pages_detected": 10,
+        "pages_processed": 10,
+        "ocr_pages_processed": 8,
+        "pages_needing_manual_review": 1,
+        "statements_extracted": 14,
+        "overall_quality_score": 88,
+        "started_at": "2026-11-10T09:00:00Z",
+        "completed_at": "2026-11-10T09:01:15Z"
+      }
+    """.trimIndent()
+
+    val parsedJob = jobAdapter.fromJson(jobJson)!!
+    assertEquals("job_ocr_145", parsedJob.id)
+    assertEquals("completed", parsedJob.status)
+    assertEquals(1, parsedJob.retryCount)
+    assertEquals(3, parsedJob.maxRetries)
+    assertEquals(8, parsedJob.ocrPagesProcessed)
+    assertEquals(1, parsedJob.pagesNeedingManualReview)
+
+    val statusAdapter = moshi.adapter(com.example.data.api.ApiBookStatusResponse::class.java)
+    val statusJson = """
+      {
+        "book_id": "book_scanned_jarh_1",
+        "title_arabic": "الجرح والتعديل",
+        "title_english": "Al-Jarh wa al-Ta'dil",
+        "processing_status": "READY",
+        "latest_job_id": "job_ocr_145",
+        "job_status": "completed",
+        "ocr_pages_processed": 8,
+        "pages_needing_manual_review": 1,
+        "volumes": [
+          {
+            "id": "vol_1",
+            "book_id": "book_scanned_jarh_1",
+            "volume_number": 1,
+            "processing_status": "READY",
+            "total_pages": 10
+          }
+        ]
+      }
+    """.trimIndent()
+
+    val parsedBookStatus = statusAdapter.fromJson(statusJson)!!
+    assertEquals("READY", parsedBookStatus.processingStatus)
+    assertEquals("job_ocr_145", parsedBookStatus.latestJobId)
+    assertEquals("completed", parsedBookStatus.jobStatus)
+    assertEquals(8, parsedBookStatus.ocrPagesProcessed)
+    assertEquals(1, parsedBookStatus.pagesNeedingManualReview)
+    assertEquals("READY", parsedBookStatus.volumes.first().processingStatus)
+  }
 }

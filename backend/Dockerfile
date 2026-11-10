@@ -8,14 +8,20 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PORT=8080 \
     ENVIRONMENT=production \
-    PYTHONPATH=/app
+    PYTHONPATH=/app \
+    RAWIH_LOCAL_STORAGE_DIR=/tmp/rawih_local_storage
 
 WORKDIR /app
 
-# Install minimal OS dependencies required by psycopg2 and PyMuPDF
+# Install OS dependencies required by psycopg2, PyMuPDF, Poppler (pdftoppm), and Tesseract Arabic OCR
 RUN apt-get update && apt-get install -y --no-install-recommends \
     libpq5 \
     curl \
+    tesseract-ocr \
+    tesseract-ocr-ara \
+    poppler-utils \
+    fonts-hosny-amiri \
+    && tesseract --list-langs | grep -q "ara" \
     && rm -rf /var/lib/apt/lists/*
 
 # Security: Create non-root system user and group
@@ -42,3 +48,4 @@ EXPOSE 8080
 
 # Production Cloud Run entrypoint: dynamic PORT binding with uvicorn
 CMD ["sh", "-c", "exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8080} --workers 2 --access-log"]
+

@@ -534,6 +534,57 @@ object RawihRepository {
     }
   }
 
+  suspend fun fetchIndexingJobStatus(jobId: String): Result<ApiIndexJobStatus> = withContext(Dispatchers.IO) {
+    _isLoading.value = true
+    _networkError.value = null
+    try {
+      val response = ApiClient.service.getIndexingJobStatus(jobId)
+      if (response.isSuccessful && response.body() != null) {
+        val jobDto = response.body()!!
+        if (jobDto.bookId.isNotBlank()) {
+          refreshBookProcessingStatus(jobDto.bookId)
+        }
+        Result.success(jobDto)
+      } else {
+        val msg = formatHttpError(response.code(), "Checking indexing job status")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkException(e, "Checking indexing job status")
+      _networkError.value = msg
+      Result.failure(e)
+    } finally {
+      _isLoading.value = false
+    }
+  }
+
+  suspend fun retryIndexingJob(jobId: String): Result<ApiIndexJobStatus> = withContext(Dispatchers.IO) {
+    _isLoading.value = true
+    _networkError.value = null
+    try {
+      val response = ApiClient.service.retryIndexingJob(jobId)
+      if (response.isSuccessful && response.body() != null) {
+        val jobDto = response.body()!!
+        if (jobDto.bookId.isNotBlank()) {
+          refreshBookProcessingStatus(jobDto.bookId)
+        }
+        Result.success(jobDto)
+      } else {
+        val msg = formatHttpError(response.code(), "Retrying indexing job")
+        _networkError.value = msg
+        Result.failure(Exception(msg))
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkException(e, "Retrying indexing job")
+      _networkError.value = msg
+      Result.failure(e)
+    } finally {
+      _isLoading.value = false
+    }
+  }
+
+
   suspend fun uploadPdfVolume(
     bookId: String,
     volumeNumber: Int,

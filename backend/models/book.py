@@ -93,7 +93,10 @@ class BookPage(TimeStampedModel):
     searchable_text = Column(Text, nullable=True)  # Normalized Arabic text (tashkeel/harakat stripped, normalized alef/ya)
     character_count = Column(Integer, default=0, nullable=False)
     quality_score = Column(Integer, default=100, nullable=False)  # Quality score percentage (0-100)
-    is_text_layer_valid = Column(Boolean, default=True, nullable=False)  # False if scanned image / blank
+    is_text_layer_valid = Column(Boolean, default=True, nullable=False)  # False if unreadable scan / blank
+    extraction_method = Column(String(32), default="TEXT_LAYER", nullable=False)  # TEXT_LAYER, OCR, MIXED_TEXT_AND_OCR, MANUAL_REVIEW_REQUIRED
+    ocr_confidence = Column(Integer, default=100, nullable=False)  # Confidence score percentage (0-100)
+    needs_manual_review = Column(Boolean, default=False, nullable=False, index=True)  # True if unreadable or low OCR confidence
 
     __table_args__ = (
         UniqueConstraint("volume_id", "pdf_page_number", name="uq_volume_pdf_page"),
@@ -105,4 +108,9 @@ class BookPage(TimeStampedModel):
     citations = relationship("Citation", back_populates="page")
 
     def __repr__(self) -> str:
-        return f"<BookPage id={self.id} volume_id={self.volume_id} pdf_pg={self.pdf_page_number} printed_pg={self.printed_page_number}>"
+        return (
+            f"<BookPage id={self.id} volume_id={self.volume_id} "
+            f"pdf_pg={self.pdf_page_number} printed_pg={self.printed_page_number} "
+            f"method={self.extraction_method} review={self.needs_manual_review}>"
+        )
+

@@ -49,6 +49,9 @@ class BookPageBase(BaseModel):
     page_text_arabic: str
     character_count: int = 0
     is_text_layer_valid: bool = True
+    extraction_method: str = "TEXT_LAYER"
+    ocr_confidence: int = 100
+    needs_manual_review: bool = False
 
 
 class BookPageRead(BookPageBase):
@@ -103,6 +106,14 @@ class BookProcessingStatusResponse(BaseModel):
     is_verified: bool
     processing_status: str
     total_volumes: int
+    indexed_volumes_count: int = 0
     indexed_pages_count: int = 0
+    latest_job_id: Optional[str] = None
+    job_status: Optional[str] = None
+    retry_count: int = 0
+    ocr_pages_processed: int = 0
+    pages_needing_manual_review: int = 0
+    error_message: Optional[str] = None
     volumes: List[BookVolumeRead] = []
+
 

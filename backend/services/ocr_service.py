@@ -63,7 +63,10 @@ class ArabicOcrEngine(ABC):
 class TesseractArabicOcrEngine(ArabicOcrEngine):
     """
     Arabic OCR engine backed by Tesseract (`tesseract` CLI) with Arabic language pack (`ara`).
+    Supports page rasterization via PyMuPDF (`fitz`), Poppler (`pdftoppm`), or Ghostscript (`gs`).
     """
+
+    _lang_cache: dict[str, bool] = {}
 
     def __init__(self, lang: str = "ara", dpi: int = 300):
         self.lang = lang
@@ -74,23 +77,120 @@ class TesseractArabicOcrEngine(ArabicOcrEngine):
         return f"tesseract:{self.lang}"
 
     def is_available(self) -> bool:
-        return shutil.which("tesseract") is not None
+        if shutil.which("tesseract") is None:
+            return False
+        if self.lang in self._lang_cache:
+            return self._lang_cache[self.lang]
+        try:
+            proc = subprocess.run(
+                ["tesseract", "--list-langs"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+                check=False,
+            )
+            langs = {line.strip() for line in (proc.stdout or "").splitlines() if line.strip()}
+            available = self.lang in langs
+            self._lang_cache[self.lang] = available
+            return available
+        except Exception:
+            return False
 
     def _render_pdf_page_to_png(self, pdf_bytes: bytes, pdf_page_number: int) -> Optional[bytes]:
+        if pdf_page_number < 1 or not pdf_bytes:
+            return None
+
+        # Direct image stream support (PNG or JPEG)
+        if pdf_page_number == 1 and (pdf_bytes.startswith(b"\x89PNG\r\n\x1a\n") or pdf_bytes.startswith(b"\xff\xd8\xff")):
+            return pdf_bytes
+
+        # 1. Try PyMuPDF (fitz) if installed
         try:
             import fitz  # PyMuPDF
             doc = fitz.open(stream=pdf_bytes, filetype="pdf")
-            if pdf_page_number < 1 or pdf_page_number > len(doc):
+            if 1 <= pdf_page_number <= len(doc):
+                page = doc[pdf_page_number - 1]
+                pix = page.get_pixmap(dpi=self.dpi)
+                png_bytes = pix.tobytes("png")
                 doc.close()
-                return None
-            page = doc[pdf_page_number - 1]
-            pix = page.get_pixmap(dpi=self.dpi)
-            png_bytes = pix.tobytes("png")
-            doc.close()
-            return png_bytes
+                if png_bytes:
+                    return png_bytes
+            else:
+                doc.close()
         except Exception as exc:
             logger.debug(f"PyMuPDF page rendering unavailable for page {pdf_page_number}: {exc}")
-            return None
+
+        # 2. Try Poppler pdftoppm if installed
+        if shutil.which("pdftoppm") is not None:
+            try:
+                import os
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    pdf_path = os.path.join(tmpdir, "input.pdf")
+                    out_prefix = os.path.join(tmpdir, "page")
+                    with open(pdf_path, "wb") as f_pdf:
+                        f_pdf.write(pdf_bytes)
+                    proc = subprocess.run(
+                        [
+                            "pdftoppm",
+                            "-png",
+                            "-r",
+                            str(self.dpi),
+                            "-f",
+                            str(pdf_page_number),
+                            "-l",
+                            str(pdf_page_number),
+                            "-singlefile",
+                            pdf_path,
+                            out_prefix,
+                        ],
+                        capture_output=True,
+                        timeout=30,
+                        check=False,
+                    )
+                    png_path = f"{out_prefix}.png"
+                    if proc.returncode == 0 and os.path.exists(png_path):
+                        with open(png_path, "rb") as f_png:
+                            data = f_png.read()
+                        if data:
+                            return data
+            except Exception as exc:
+                logger.debug(f"pdftoppm page rendering failed for page {pdf_page_number}: {exc}")
+
+        # 3. Try Ghostscript (gs) if installed
+        if shutil.which("gs") is not None:
+            try:
+                import os
+                with tempfile.TemporaryDirectory() as tmpdir:
+                    pdf_path = os.path.join(tmpdir, "input.pdf")
+                    png_path = os.path.join(tmpdir, "page.png")
+                    with open(pdf_path, "wb") as f_pdf:
+                        f_pdf.write(pdf_bytes)
+                    proc = subprocess.run(
+                        [
+                            "gs",
+                            "-q",
+                            "-dNOPAUSE",
+                            "-dBATCH",
+                            "-sDEVICE=png16m",
+                            f"-r{self.dpi}",
+                            f"-dFirstPage={pdf_page_number}",
+                            f"-dLastPage={pdf_page_number}",
+                            f"-sOutputFile={png_path}",
+                            pdf_path,
+                        ],
+                        capture_output=True,
+                        timeout=30,
+                        check=False,
+                    )
+                    if proc.returncode == 0 and os.path.exists(png_path):
+                        with open(png_path, "rb") as f_png:
+                            data = f_png.read()
+                        if data:
+                            return data
+            except Exception as exc:
+                logger.debug(f"Ghostscript page rendering failed for page {pdf_page_number}: {exc}")
+
+        return None
 
     def recognize_page(
         self,
@@ -99,7 +199,7 @@ class TesseractArabicOcrEngine(ArabicOcrEngine):
         rendered_image_bytes: Optional[bytes] = None
     ) -> Tuple[str, float, Optional[str]]:
         if not self.is_available():
-            return "", 0.0, "Tesseract binary is not installed in this environment."
+            return "", 0.0, f"Tesseract OCR with language '{self.lang}' is not installed in this environment."
 
         img_bytes = rendered_image_bytes or self._render_pdf_page_to_png(pdf_bytes, pdf_page_number)
         if not img_bytes:
@@ -119,7 +219,9 @@ class TesseractArabicOcrEngine(ArabicOcrEngine):
                 if proc.returncode != 0:
                     err = (proc.stderr or "Tesseract execution failed").strip()
                     return "", 0.0, err
-                text = (proc.stdout or "").strip()
+                # Strip bidi formatting control markers while preserving all Arabic letters and diacritics
+                raw_out = (proc.stdout or "").replace("\u200f", "").replace("\u200e", "").replace("\u202a", "").replace("\u202b", "").replace("\u202c", "")
+                text = raw_out.strip()
                 if not text:
                     return "", 0.0, "Tesseract returned empty text output."
                 arabic_chars = len(ARABIC_CHAR_RE.findall(text))
@@ -129,6 +231,7 @@ class TesseractArabicOcrEngine(ArabicOcrEngine):
                 return text, confidence, None
         except Exception as exc:
             return "", 0.0, f"Tesseract OCR error on page {pdf_page_number}: {exc}"
+
 
 
 class PaddleArabicOcrEngine(ArabicOcrEngine):

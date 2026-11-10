@@ -29,14 +29,21 @@ if create_engine is not None:
             connect_args=connect_args
         )
     else:
-        engine = create_engine(
-            database_url,
-            pool_size=settings.DB_POOL_SIZE,
-            max_overflow=settings.DB_MAX_OVERFLOW,
-            pool_pre_ping=settings.DB_POOL_PRE_PING,
-            pool_timeout=settings.DB_POOL_TIMEOUT,
-            connect_args=connect_args
-        )
+        try:
+            engine = create_engine(
+                database_url,
+                pool_size=settings.DB_POOL_SIZE,
+                max_overflow=settings.DB_MAX_OVERFLOW,
+                pool_pre_ping=settings.DB_POOL_PRE_PING,
+                pool_timeout=settings.DB_POOL_TIMEOUT,
+                connect_args=connect_args
+            )
+        except ModuleNotFoundError:
+            logger.warning("PostgreSQL driver (psycopg2) not installed in current environment; using SQLite in-memory engine fallback.")
+            engine = create_engine(
+                "sqlite:///:memory:",
+                connect_args={"check_same_thread": False}
+            )
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 else:
     engine = None

@@ -32,10 +32,18 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     is_db_ready = check_db_connection()
     if is_db_ready:
         logger.info("PostgreSQL database connection verified successfully")
+        try:
+            from backend.workers.tasks import recover_incomplete_jobs
+            recovered = recover_incomplete_jobs()
+            if recovered:
+                logger.info(f"Recovered {len(recovered)} interrupted PDF indexing job(s) on startup: {recovered}")
+        except Exception as rec_exc:
+            logger.warning(f"Startup background job recovery check skipped: {rec_exc}")
     else:
         logger.warning("PostgreSQL database is currently unreachable; health will report degraded")
 
     yield
+
 
     logger.info(f"Shutting down {settings.PROJECT_NAME} gracefully")
 

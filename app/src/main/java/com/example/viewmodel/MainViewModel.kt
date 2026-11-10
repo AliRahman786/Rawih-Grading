@@ -216,9 +216,44 @@ class MainViewModel : ViewModel() {
     viewModelScope.launch {
       val res = RawihRepository.refreshBookProcessingStatus(bookId)
       res.onSuccess { statusDto ->
+        val jobSuffix = statusDto.jobStatus?.let { " • Job: $it" } ?: ""
+        val ocrSuffix = if (statusDto.ocrPagesProcessed > 0) " • OCR: ${statusDto.ocrPagesProcessed}p" else ""
+        val reviewSuffix = if (statusDto.pagesNeedingManualReview > 0) " • Review: ${statusDto.pagesNeedingManualReview}p" else ""
         _uiState.update {
           it.copy(
-            uploadStatusMessage = "Book '${statusDto.titleEnglish}' status: ${statusDto.processingStatus} (${statusDto.indexedVolumesCount}/${statusDto.totalVolumes} volumes indexed)"
+            uploadStatusMessage = "Book '${statusDto.titleEnglish}' status: ${statusDto.processingStatus}$jobSuffix (${statusDto.indexedVolumesCount}/${statusDto.totalVolumes} volumes indexed$ocrSuffix$reviewSuffix)"
+          )
+        }
+      }
+    }
+  }
+
+  fun refreshIndexingJobStatus(jobId: String) {
+    viewModelScope.launch {
+      val res = RawihRepository.fetchIndexingJobStatus(jobId)
+      res.onSuccess { jobDto ->
+        _uiState.update {
+          it.copy(
+            uploadStatusMessage = "Job ${jobDto.id}: ${jobDto.status} (${jobDto.pagesProcessed}/${jobDto.totalPagesDetected} pages, OCR: ${jobDto.ocrPagesProcessed}, Manual review: ${jobDto.pagesNeedingManualReview}, Retries: ${jobDto.retryCount})"
+          )
+        }
+      }
+    }
+  }
+
+  fun retryIndexingJob(jobId: String) {
+    viewModelScope.launch {
+      val res = RawihRepository.retryIndexingJob(jobId)
+      res.onSuccess { jobDto ->
+        _uiState.update {
+          it.copy(
+            uploadStatusMessage = "Retried Job ${jobDto.id}: ${jobDto.status} (${jobDto.pagesProcessed}/${jobDto.totalPagesDetected} pages indexed)"
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            uploadStatusMessage = "Job retry failed: ${err.message ?: "Unknown error"}"
           )
         }
       }
@@ -247,9 +282,12 @@ class MainViewModel : ViewModel() {
         pdfBytes = pdfBytes
       )
       res.onSuccess { dto ->
+        val jobInfo = dto.jobId?.let { " [Job: $it (${dto.jobStatus})]" } ?: ""
+        val ocrInfo = if (dto.ocrPagesProcessed > 0) ", OCR: ${dto.ocrPagesProcessed}" else ""
+        val reviewInfo = if (dto.pagesNeedingManualReview > 0) ", Review: ${dto.pagesNeedingManualReview}" else ""
         _uiState.update {
           it.copy(
-            uploadStatusMessage = "Uploaded ${dto.bookTitleArabic} Vol. ${dto.volumeNumber}: ${dto.processingStatus} (${dto.validArabicPagesIndexed}/${dto.totalPagesInspected} pages indexed)"
+            uploadStatusMessage = "Uploaded ${dto.bookTitleArabic} Vol. ${dto.volumeNumber}: ${dto.processingStatus} (${dto.validArabicPagesIndexed}/${dto.totalPagesInspected} pages indexed$ocrInfo$reviewInfo)$jobInfo"
           )
         }
       }.onFailure { err ->
@@ -261,6 +299,7 @@ class MainViewModel : ViewModel() {
       }
     }
   }
+
 
   fun dismissUploadStatusMessage() {
     _uiState.update { it.copy(uploadStatusMessage = null) }

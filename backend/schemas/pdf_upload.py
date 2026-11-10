@@ -92,6 +92,8 @@ class PdfUploadResponse(BaseModel):
     """
     book_id: Optional[str] = None
     volume_id: Optional[str] = None
+    job_id: Optional[str] = None
+    job_status: str = "completed"
     book_title_arabic: str = ""
     title_arabic: str = ""
     title_english: str = ""
@@ -114,3 +116,4 @@ class PdfUploadResponse(BaseModel):
     statements_extracted: int = 0
     citations_verified: int = 0
     message: str = ""
+

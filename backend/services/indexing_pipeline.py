@@ -207,6 +207,7 @@ class BookIndexingPipeline:
         force_reindex: bool = False,
         enable_ocr: bool = True,
         retain_unreadable_pages_for_review: bool = False,
+        existing_job_id: Optional[str] = None,
     ) -> IndexJob:
         """
         Executes the indexing pipeline for an existing Book and BookVolume record.
@@ -234,12 +235,16 @@ class BookIndexingPipeline:
         if existing_job and existing_pages_count > 0 and not force_reindex:
             return existing_job
 
-        active_job = db.query(IndexJob).filter(
-            IndexJob.volume_id == volume_id
-        ).order_by(IndexJob.created_at.desc()).first()
+        if existing_job_id:
+            active_job = db.query(IndexJob).filter(IndexJob.id == existing_job_id).first()
+        else:
+            active_job = db.query(IndexJob).filter(
+                IndexJob.volume_id == volume_id
+            ).order_by(IndexJob.created_at.desc()).first()
 
-        now_iso = datetime.now(timezone.utc).isoformat()
-        if not active_job or (getattr(active_job, "status", "") == "completed" and force_reindex):
+        now_utc = datetime.now(timezone.utc)
+        now_iso = now_utc.isoformat()
+        if not active_job or (getattr(active_job, "status", "") == "completed" and force_reindex and not existing_job_id):
             active_job = IndexJob(
                 id=str(uuid.uuid4()),
                 book_id=book_id,
@@ -247,19 +252,32 @@ class BookIndexingPipeline:
                 initiated_by_user_id=user_id,
                 status="processing",
                 retry_count=0,
+                max_retries=3,
+                ocr_pages_processed=0,
+                pages_needing_manual_review=0,
                 statements_extracted=0,
+                started_at=now_utc,
                 processing_log=f"[{now_iso}] Indexing pipeline started.\n"
             )
             db.add(active_job)
             db.commit()
             db.refresh(active_job)
         else:
+            prev_status = getattr(active_job, "status", "")
             active_job.status = "processing"
-            active_job.retry_count = getattr(active_job, "retry_count", 0) + 1
-            active_job.processing_log = (
-                (getattr(active_job, "processing_log", "") or "") +
-                f"\n[{now_iso}] Retrying job (Attempt {active_job.retry_count + 1}).\n"
-            )
+            if getattr(active_job, "started_at", None) is None:
+                active_job.started_at = now_utc
+            if prev_status == "failed" or (prev_status != "pending" and not existing_job_id):
+                active_job.retry_count = int(getattr(active_job, "retry_count", 0) or 0) + 1
+                active_job.processing_log = (
+                    (getattr(active_job, "processing_log", "") or "") +
+                    f"\n[{now_iso}] Retrying job (Attempt {active_job.retry_count + 1}).\n"
+                )
+            else:
+                active_job.processing_log = (
+                    (getattr(active_job, "processing_log", "") or "") +
+                    f"\n[{now_iso}] Executing staged background job.\n"
+                )
             active_job.error_log = None
             db.commit()
 
@@ -280,17 +298,23 @@ class BookIndexingPipeline:
 
             if report.status == "REJECTED":
                 active_job.status = "failed"
+                active_job.completed_at = datetime.now(timezone.utc)
                 rejection_msg = "; ".join(report.rejection_reasons)
                 active_job.error_log = f"Rejected by validator: {rejection_msg}"
                 active_job.processing_log = (active_job.processing_log or "") + f"[{now_iso}] FAILED: {rejection_msg}\n"
+                volume.processing_status = "FAILED"
                 db.commit()
                 return active_job
 
             active_job.total_pages_detected = report.total_pages
+            active_job.ocr_pages_processed = report.pages_ocr_extracted
+            active_job.pages_needing_manual_review = report.pages_needing_manual_review
             active_job.overall_quality_score = int(report.overall_quality_score * 100)
             active_job.processing_log = (active_job.processing_log or "") + (
                 f"[{now_iso}] Detected {report.total_pages} pages. "
-                f"Validation status: {report.status}. Arabic ratio: {report.overall_arabic_ratio * 100:.1f}%\n"
+                f"Validation status: {report.status}. OCR pages: {report.pages_ocr_extracted}. "
+                f"Manual review pages: {report.pages_needing_manual_review}. "
+                f"Arabic ratio: {report.overall_arabic_ratio * 100:.1f}%\n"
             )
 
             pages_saved = 0
@@ -340,6 +364,7 @@ class BookIndexingPipeline:
             active_job.pages_processed = pages_saved
             active_job.statements_extracted = total_statements
             active_job.status = "completed"
+            active_job.completed_at = datetime.now(timezone.utc)
             if stmt_logs:
                 active_job.processing_log += "\n".join(stmt_logs) + "\n"
             active_job.processing_log += (
@@ -357,6 +382,7 @@ class BookIndexingPipeline:
             logger.error(f"Error executing indexing pipeline: {str(e)}", exc_info=True)
             db.rollback()
             active_job.status = "failed"
+            active_job.completed_at = datetime.now(timezone.utc)
             active_job.error_log = str(e)
             active_job.processing_log = (active_job.processing_log or "") + f"[{now_iso}] FATAL: {str(e)}\n"
             db.commit()
@@ -380,7 +406,8 @@ class BookIndexingPipeline:
         End-to-end validation, Google Cloud Storage persistence, and PostgreSQL page/statement/citation indexing.
         """
         logs: List[str] = []
-        now_str = datetime.now(timezone.utc).isoformat()
+        now_utc = datetime.now(timezone.utc)
+        now_str = now_utc.isoformat()
         logs.append(f"[{now_str}] Starting indexing pipeline for '{filename}' (Vol {volume_number}).")
 
         report, detailed_pages = PdfValidationService.validate_and_extract_detailed(
@@ -460,10 +487,14 @@ class BookIndexingPipeline:
             initiated_by_user_id=initiated_by_user_id,
             status="processing",
             retry_count=0,
+            max_retries=3,
             total_pages_detected=report.total_pages,
             pages_processed=0,
+            ocr_pages_processed=report.pages_ocr_extracted,
+            pages_needing_manual_review=report.pages_needing_manual_review,
             statements_extracted=0,
             overall_quality_score=int(report.overall_quality_score * 100),
+            started_at=now_utc,
         )
         db.add(job)
         db.flush()
@@ -472,6 +503,7 @@ class BookIndexingPipeline:
             err_msg = "; ".join(report.rejection_reasons)
             volume.processing_status = "FAILED"
             job.status = "failed"
+            job.completed_at = datetime.now(timezone.utc)
             job.error_log = err_msg
             job.processing_log = "\n".join(logs + [f"[ERROR] {err_msg}"])
             db.commit()
@@ -486,19 +518,23 @@ class BookIndexingPipeline:
                 pdf_bytes=pdf_bytes,
                 original_filename=filename,
                 processing_status=final_vol_status,
+                db=db,
+                volume=volume,
             )
+            StorageService.persist_metadata_to_volume(volume, storage_meta)
             uploaded_gcs = True
             if not StorageService.verify_stored_object(
                 book_id=book.id,
                 volume_number=volume_number,
                 expected_sha256=report.sha256_hash,
+                db=db,
+                volume=volume,
             ):
                 raise RuntimeError("Uploaded PDF object failed post-upload existence or SHA-256 verification.")
-
-            StorageService.persist_metadata_to_volume(volume, storage_meta)
         except Exception as storage_exc:
             volume.processing_status = "FAILED"
             job.status = "failed"
+            job.completed_at = datetime.now(timezone.utc)
             job.error_log = f"Storage upload failed: {storage_exc}"
             db.commit()
             raise RuntimeError(f"Failed to store PDF in cloud storage: {storage_exc}") from storage_exc
@@ -544,7 +580,10 @@ class BookIndexingPipeline:
 
             volume.processing_status = final_vol_status
             job.status = "completed"
+            job.completed_at = datetime.now(timezone.utc)
             job.pages_processed = pages_saved
+            job.ocr_pages_processed = report.pages_ocr_extracted
+            job.pages_needing_manual_review = report.pages_needing_manual_review
             job.statements_extracted = total_statements
             job.processing_log = "\n".join(logs)
 
@@ -555,7 +594,7 @@ class BookIndexingPipeline:
             db.rollback()
             if uploaded_gcs:
                 try:
-                    StorageService.delete_pdf_volume(book.id, volume_number)
+                    StorageService.delete_pdf_volume(book.id, volume_number, db=db, volume=volume)
                 except Exception:
                     pass
             raise RuntimeError(f"Database indexing transaction failed and rolled back cleanly: {db_exc}") from db_exc
@@ -563,6 +602,8 @@ class BookIndexingPipeline:
         return PdfUploadResponse(
             book_id=book.id,
             volume_id=volume.id,
+            job_id=job.id,
+            job_status=job.status,
             book_title_arabic=book.title_arabic,
             title_arabic=book.title_arabic,
             title_english=book.title_english,
@@ -586,7 +627,7 @@ class BookIndexingPipeline:
             citations_verified=total_verified_citations,
             message=(
                 f"PDF validated ({report.status}). Stored at {volume.pdf_storage_path} and "
-                f"indexed {pages_saved} of {report.total_pages} pages into PostgreSQL."
+                f"indexed {pages_saved} of {report.total_pages} pages into PostgreSQL (job_id={job.id})."
             ),
         )
 
@@ -602,8 +643,9 @@ class BookIndexingPipeline:
         explicit_book_id: Optional[str] = None,
     ) -> Tuple[PdfUploadResponse, str]:
         """
-        Stages a PDF upload in Google Cloud Storage and creates a persistent pending IndexJob
-        in PostgreSQL so expensive OCR and indexing run in a background worker without blocking HTTP requests.
+        Stages a PDF upload in Google Cloud Storage (or local persistent volume) and creates a
+        persistent pending IndexJob in PostgreSQL so expensive OCR and indexing run in a background
+        worker without blocking HTTP requests and survive backend restarts.
         """
         if not filename.lower().endswith(".pdf") or not pdf_bytes.startswith(b"%PDF-"):
             raise ValueError("Invalid PDF upload: file must have a .pdf extension and valid %PDF- header.")
@@ -644,18 +686,28 @@ class BookIndexingPipeline:
             db.add(book)
             db.flush()
 
-        volume = BookVolume(
-            id=str(uuid.uuid4()),
-            book_id=book.id,
-            volume_number=volume_number,
-            volume_title=f"الجزء {volume_number}",
-            total_pages=0,
-            file_size_bytes=file_size,
-            pdf_sha256=sha256_hash,
-            processing_status="PROCESSING",
+        volume = (
+            db.query(BookVolume)
+            .filter(BookVolume.book_id == book.id, BookVolume.volume_number == volume_number)
+            .first()
         )
-        db.add(volume)
-        db.flush()
+        if not volume or getattr(volume, "volume_number", None) != volume_number:
+            volume = BookVolume(
+                id=str(uuid.uuid4()),
+                book_id=book.id,
+                volume_number=volume_number,
+                volume_title=f"الجزء {volume_number}",
+                total_pages=0,
+                file_size_bytes=file_size,
+                pdf_sha256=sha256_hash,
+                processing_status="PROCESSING",
+            )
+            db.add(volume)
+            db.flush()
+        else:
+            volume.file_size_bytes = file_size
+            volume.pdf_sha256 = sha256_hash
+            volume.processing_status = "PROCESSING"
 
         storage_meta = StorageService.upload_pdf_volume(
             book_id=book.id,
@@ -673,8 +725,11 @@ class BookIndexingPipeline:
             initiated_by_user_id=initiated_by_user_id,
             status="pending",
             retry_count=0,
+            max_retries=3,
             total_pages_detected=0,
             pages_processed=0,
+            ocr_pages_processed=0,
+            pages_needing_manual_review=0,
             statements_extracted=0,
             overall_quality_score=0,
             processing_log=f"Staged PDF '{filename}' at {storage_meta.storage_uri}; queued for background OCR & indexing.",
@@ -701,6 +756,8 @@ class BookIndexingPipeline:
         resp = PdfUploadResponse(
             book_id=book.id,
             volume_id=volume.id,
+            job_id=job.id,
+            job_status=job.status,
             book_title_arabic=book.title_arabic,
             title_arabic=book.title_arabic,
             title_english=book.title_english,
@@ -727,12 +784,14 @@ class BookIndexingPipeline:
         cls,
         db: Session,
         job_id: str,
-        pdf_bytes: bytes,
+        pdf_bytes: Optional[bytes] = None,
         user_id: Optional[str] = None,
         enable_ocr: bool = True,
+        retain_unreadable_pages_for_review: bool = True,
     ) -> IndexJob:
         """
         Retries a previously failed or staged indexing job.
+        If pdf_bytes is None, loads the persisted PDF bytes from StorageService using BookVolume metadata.
         """
         job = db.query(IndexJob).filter(IndexJob.id == job_id).first()
         if not job:
@@ -741,15 +800,29 @@ class BookIndexingPipeline:
         if not job.volume_id:
             raise ValueError(f"IndexJob '{job_id}' has no associated volume_id.")
 
+        volume = db.query(BookVolume).filter(BookVolume.id == job.volume_id).first()
+        resolved_bytes = pdf_bytes
+        if resolved_bytes is None:
+            vol_num = getattr(volume, "volume_number", 1) if volume else 1
+            resolved_bytes = StorageService.read_pdf_bytes(
+                book_id=job.book_id,
+                volume_number=vol_num,
+                db=db,
+                volume=volume,
+            )
+
         return cls.index_book_volume(
             db=db,
             book_id=job.book_id,
             volume_id=job.volume_id,
-            pdf_bytes=pdf_bytes,
+            pdf_bytes=resolved_bytes,
             user_id=user_id,
             force_reindex=True,
             enable_ocr=enable_ocr,
+            retain_unreadable_pages_for_review=retain_unreadable_pages_for_review,
+            existing_job_id=job.id,
         )
+
 
     @classmethod
     def get_dashboard_summary(cls, db: Session) -> Dict:

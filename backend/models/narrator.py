@@ -1,7 +1,9 @@
 import uuid
+from typing import Optional
 from sqlalchemy import Column, String, Integer, Text, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import relationship
 from backend.models.base import TimeStampedModel
+
 
 
 class Narrator(TimeStampedModel):

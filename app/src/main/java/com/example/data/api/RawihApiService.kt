@@ -76,6 +76,16 @@ interface RawihApiService {
     @Path("book_id") bookId: String
   ): Response<ApiBookStatusResponse>
 
+  @GET("api/v1/indexing/jobs/{job_id}")
+  suspend fun getIndexingJobStatus(
+    @Path("job_id") jobId: String
+  ): Response<ApiIndexJobStatus>
+
+  @POST("api/v1/indexing/jobs/{job_id}/retry")
+  suspend fun retryIndexingJob(
+    @Path("job_id") jobId: String
+  ): Response<ApiIndexJobStatus>
+
   @Multipart
   @POST("api/v1/admin/pdf/upload")
   suspend fun uploadBookPdf(
@@ -97,6 +107,7 @@ interface RawihApiService {
     @Path("volume_number") volumeNumber: Int,
     @Path("page_number") pageNumber: Int
   ): Response<ApiPdfPageView>
+
 
   // -------------------------------------------------------------
   // Bookmarks API

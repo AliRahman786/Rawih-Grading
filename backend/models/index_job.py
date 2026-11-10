@@ -1,5 +1,5 @@
 import uuid
-from sqlalchemy import Column, String, Integer, Text, ForeignKey
+from sqlalchemy import Column, DateTime, String, Integer, Text, ForeignKey
 from sqlalchemy.orm import relationship
 from backend.models.base import TimeStampedModel
 
@@ -7,8 +7,8 @@ from backend.models.base import TimeStampedModel
 class IndexJob(TimeStampedModel):
     """
     10. index_jobs:
-    Tracks background indexing pipelines executing PyMuPDF page-by-page extraction,
-    OCR rejection (verifying text-layer validity), narrator entity recognition, and citation cross-referencing.
+    Tracks persistent background indexing pipelines executing page-by-page extraction,
+    Arabic OCR processing, manual-review queueing, narrator entity recognition, and citation verification.
     """
     __tablename__ = "index_jobs"
 
@@ -19,12 +19,17 @@ class IndexJob(TimeStampedModel):
 
     status = Column(String(32), default="pending", nullable=False, index=True)  # pending, processing, completed, failed
     retry_count = Column(Integer, default=0, nullable=False)
+    max_retries = Column(Integer, default=3, nullable=False)
     total_pages_detected = Column(Integer, default=0, nullable=False)
     pages_processed = Column(Integer, default=0, nullable=False)
+    ocr_pages_processed = Column(Integer, default=0, nullable=False)
+    pages_needing_manual_review = Column(Integer, default=0, nullable=False)
     statements_extracted = Column(Integer, default=0, nullable=False)
     overall_quality_score = Column(Integer, default=0, nullable=False)  # 0-100 percentage
     error_log = Column(Text, nullable=True)
     processing_log = Column(Text, nullable=True)
+    started_at = Column(DateTime(timezone=True), nullable=True)
+    completed_at = Column(DateTime(timezone=True), nullable=True)
 
     # Relationships
     book = relationship("Book", back_populates="index_jobs")
@@ -33,3 +38,4 @@ class IndexJob(TimeStampedModel):
 
     def __repr__(self) -> str:
         return f"<IndexJob id={self.id} book_id={self.book_id} status={self.status} progress={self.pages_processed}/{self.total_pages_detected}>"
+

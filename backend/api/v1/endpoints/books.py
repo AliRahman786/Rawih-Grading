@@ -93,7 +93,7 @@ def get_book(
     "/{book_id}/status",
     response_model=BookProcessingStatusResponse,
     summary="Get Book & Volume PDF Processing Status",
-    description="Retrieves real-time PostgreSQL processing status, volume storage metadata, and indexed page counts for a book."
+    description="Retrieves real-time PostgreSQL processing status, background job status, OCR metrics, volume storage metadata, and indexed page counts for a book."
 )
 def get_book_processing_status(
     book_id: str,
@@ -113,7 +113,39 @@ def get_book_processing_status(
     volumes = getattr(book, "volumes", None) or db.query(BookVolume).filter(BookVolume.book_id == book_id).all()
     volumes = [v for v in volumes if getattr(v, "book_id", book_id) == book_id]
     pages_count = sum(int(getattr(v, "total_pages", 0) or 0) for v in volumes)
+    indexed_vols_count = sum(
+        1 for v in volumes
+        if str(getattr(v, "processing_status", "") or "").upper() in ("READY", "ACCEPTED", "INDEXED", "NEEDS_MANUAL_REVIEW")
+    )
     overall_status = _compute_book_processing_status(book, volumes)
+
+    latest_job_id = None
+    job_status = None
+    retry_count = 0
+    ocr_pages_processed = 0
+    pages_needing_manual_review = 0
+    error_message = None
+
+    try:
+        from backend.models.index_job import IndexJob
+        jobs = (
+            db.query(IndexJob)
+            .filter(IndexJob.book_id == book_id)
+            .order_by(IndexJob.created_at.desc())
+            .all()
+        )
+        jobs = [j for j in jobs if getattr(j, "book_id", book_id) == book_id]
+        if jobs:
+            latest_job = jobs[0]
+            latest_job_id = getattr(latest_job, "id", None)
+            job_status = getattr(latest_job, "status", None)
+            retry_count = int(getattr(latest_job, "retry_count", 0) or 0)
+            ocr_pages_processed = int(getattr(latest_job, "ocr_pages_processed", 0) or 0)
+            pages_needing_manual_review = int(getattr(latest_job, "pages_needing_manual_review", 0) or 0)
+            error_message = getattr(latest_job, "error_log", None)
+    except Exception:
+        pass
+
     return BookProcessingStatusResponse(
         book_id=book.id,
         title_arabic=book.title_arabic,
@@ -121,9 +153,17 @@ def get_book_processing_status(
         is_verified=bool(getattr(book, "is_verified", False)),
         processing_status=overall_status,
         total_volumes=int(getattr(book, "total_volumes", len(volumes) or 1)),
+        indexed_volumes_count=indexed_vols_count,
         indexed_pages_count=pages_count,
+        latest_job_id=latest_job_id,
+        job_status=job_status,
+        retry_count=retry_count,
+        ocr_pages_processed=ocr_pages_processed,
+        pages_needing_manual_review=pages_needing_manual_review,
+        error_message=error_message,
         volumes=volumes,
     )
+
 
 
 @router.post(

@@ -338,65 +338,108 @@ class PdfValidationService:
         )
 
     @classmethod
+    def _extract_bt_text_from_stream(cls, raw_stream: bytes) -> Tuple[str, bool]:
+        """
+        Decompresses a PDF content stream (if Flate-encoded) and extracts text from BT ... ET blocks.
+        Returns (extracted_text, had_bt_block).
+        """
+        import zlib
+        try:
+            decompressed = zlib.decompress(raw_stream)
+        except Exception:
+            decompressed = raw_stream
+
+        page_text_pieces: List[str] = []
+        bt_blocks = re.findall(rb"BT\s*(.*?)\s*ET", decompressed, re.DOTALL)
+        for block in bt_blocks:
+            tj_matches = re.findall(rb"\((.*?)\)\s*Tj", block, re.DOTALL)
+            for tj in tj_matches:
+                try:
+                    unescaped = tj.replace(rb"\(", b"(").replace(rb"\)", b")").replace(rb"\\", b"\\")
+                    page_text_pieces.append(unescaped.decode("utf-8", errors="ignore"))
+                except Exception:
+                    pass
+            tj_array_matches = re.findall(rb"\[(.*?)\]\s*TJ", block, re.DOTALL)
+            for array_content in tj_array_matches:
+                inner_matches = re.findall(rb"\((.*?)\)", array_content, re.DOTALL)
+                for inner in inner_matches:
+                    try:
+                        unescaped = inner.replace(rb"\(", b"(").replace(rb"\)", b")").replace(rb"\\", b"\\")
+                        page_text_pieces.append(unescaped.decode("utf-8", errors="ignore"))
+                    except Exception:
+                        pass
+        return ("\n".join(page_text_pieces) if page_text_pieces else ""), (b"BT" in decompressed)
+
+    @classmethod
     def _native_pdf_text_extract(cls, pdf_bytes: bytes) -> Tuple[List[str], Optional[str]]:
         """
         Lightweight native PDF text stream parser used when PyMuPDF is not installed in the container.
-        Extracts content streams and Tj / TJ operators from text-based PDFs.
+        Preserves exact page count and per-page text boundaries across text-based, image-only scanned,
+        and mixed (text + scanned) multi-page PDFs.
         """
-        import zlib
+        individual_obj_regex = re.compile(rb"(\d+)\s+0\s+obj\b(.*?)endobj", re.DOTALL)
+        all_objs = individual_obj_regex.findall(pdf_bytes)
 
-        # Check for /Page objects
-        page_matches = list(re.finditer(rb"/Type\s*/Page\b", pdf_bytes))
-        if not page_matches:
-            # Check for Pages dictionary
-            if b"/Pages" not in pdf_bytes:
+        page_objs: List[Tuple[int, bytes]] = []
+        obj_streams = {}
+        stream_body_regex = re.compile(rb"stream\r?\n(.*?)(?:\r?\nendstream)", re.DOTALL)
+
+        for obj_id_bytes, obj_body in all_objs:
+            obj_id = int(obj_id_bytes)
+            if re.search(rb"/Type\s*/Page\b", obj_body):
+                page_objs.append((obj_id, obj_body))
+            stream_match = stream_body_regex.search(obj_body)
+            if stream_match:
+                obj_streams[obj_id] = stream_match.group(1)
+
+        if not page_objs:
+            page_matches = list(re.finditer(rb"/Type\s*/Page\b", pdf_bytes))
+            if not page_matches and b"/Pages" not in pdf_bytes:
                 return [], "Not a recognized PDF structure or damaged document."
 
-        # Find all content streams
+        # If every /Type /Page object declares /Contents <id> 0 R, resolve each page's content stream in order
+        if page_objs:
+            per_page_texts: List[str] = []
+            resolved_all = True
+            for _, page_dict_bytes in page_objs:
+                contents_match = re.search(rb"/Contents\s+(\d+)\s+0\s+R", page_dict_bytes)
+                if contents_match:
+                    content_obj_id = int(contents_match.group(1))
+                    if content_obj_id in obj_streams:
+                        txt, _ = cls._extract_bt_text_from_stream(obj_streams[content_obj_id])
+                        per_page_texts.append(txt)
+                    else:
+                        per_page_texts.append("")
+                else:
+                    resolved_all = False
+                    break
+            if resolved_all and per_page_texts:
+                return per_page_texts, None
+
+        # Fallback: scan all streams in document order
         stream_regex = re.compile(rb"stream[\r\n]*(.*?)(?:[\r\n]*endstream)", re.DOTALL)
         streams = stream_regex.findall(pdf_bytes)
 
         pages: List[str] = []
         for s in streams:
-            decompressed = None
-            try:
-                decompressed = zlib.decompress(s)
-            except Exception:
-                decompressed = s
-
-            # Extract string literals in ( ... ) Tj or [ ... ] TJ
-            page_text_pieces: List[str] = []
-            bt_blocks = re.findall(rb"BT\s*(.*?)\s*ET", decompressed, re.DOTALL)
-            for block in bt_blocks:
-                # Find (string) Tj - using DOTALL so newlines inside string literals are preserved
-                tj_matches = re.findall(rb"\((.*?)\)\s*Tj", block, re.DOTALL)
-                for tj in tj_matches:
-                    try:
-                        page_text_pieces.append(tj.decode('utf-8', errors='ignore'))
-                    except Exception:
-                        pass
-                # Find [(string) ... (string)] TJ
-                tj_array_matches = re.findall(rb"\[(.*?)\]\s*TJ", block, re.DOTALL)
-                for array_content in tj_array_matches:
-                    inner_matches = re.findall(rb"\((.*?)\)", array_content, re.DOTALL)
-                    for inner in inner_matches:
-                        try:
-                            page_text_pieces.append(inner.decode('utf-8', errors='ignore'))
-                        except Exception:
-                            pass
-
-            if page_text_pieces:
-                pages.append("\n".join(page_text_pieces))
-            elif b"BT" in decompressed:
+            txt, had_bt = cls._extract_bt_text_from_stream(s)
+            if txt:
+                pages.append(txt)
+            elif had_bt:
                 pages.append("")
-            # If not a text stream (e.g. image or graphic stream only) and no other pages, record empty page
             elif len(streams) == 1 or not pages:
+                pages.append("")
+
+        expected_page_count = len( list(re.finditer(rb"/Type\s*/Page\b", pdf_bytes)) )
+        if expected_page_count > len(pages):
+            while len(pages) < expected_page_count:
                 pages.append("")
 
         if not pages:
             pages = [""]
 
         return pages, None
+
 
     @staticmethod
     def compute_sha256(file_bytes: bytes) -> str:
@@ -492,9 +535,8 @@ class PdfValidationService:
                 orig_detail.ocr_confidence = 0.0
                 orig_detail.needs_manual_review = True
                 orig_detail.is_usable = False
-                if retain_unreadable_pages_for_review:
-                    placeholder = cleaned_text if cleaned_text else f"[صفحة مصورة تحتاج إلى مراجعة يدوية أو OCR — صفحة PDF رقم {pdf_pg}]"
-                    detailed_pages.append((pdf_pg, printed_pg, placeholder, "MANUAL_REVIEW_REQUIRED", 0.0, True))
+                placeholder = cleaned_text if cleaned_text else f"[صفحة مصورة تحتاج إلى مراجعة يدوية — صفحة PDF رقم {pdf_pg}]"
+                detailed_pages.append((pdf_pg, printed_pg, placeholder, "MANUAL_REVIEW_REQUIRED", 0.0, True))
 
             updated_details.append(orig_detail)
 
@@ -520,6 +562,12 @@ class PdfValidationService:
             status = "ACCEPTED"
         else:
             status = "PARTIALLY_ACCEPTED"
+            if not retain_unreadable_pages_for_review:
+                # Filter out placeholder-only pages unless retain_unreadable_pages_for_review is True
+                detailed_pages = [
+                    p for p in detailed_pages if p[3] != "MANUAL_REVIEW_REQUIRED"
+                ]
+
 
         return (
             PdfValidationReport(

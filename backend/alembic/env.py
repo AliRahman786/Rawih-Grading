@@ -22,7 +22,8 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 settings = get_settings()
-config.set_main_option("sqlalchemy.url", settings.get_database_url())
+resolved_db_url = os.getenv("DATABASE_URL") or settings.get_database_url()
+config.set_main_option("sqlalchemy.url", resolved_db_url)
 
 
 def run_migrations_offline() -> None:
@@ -48,7 +49,7 @@ def run_migrations_online() -> None:
     Creates an Engine and associates a connection with the context.
     """
     configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = settings.get_database_url()
+    configuration["sqlalchemy.url"] = os.getenv("DATABASE_URL") or settings.get_database_url()
 
     connectable = engine_from_config(
         configuration,

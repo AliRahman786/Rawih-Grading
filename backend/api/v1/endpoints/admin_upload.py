@@ -208,10 +208,11 @@ async def upload_and_index_pdf(
 
     try:
         if run_in_background:
+            from backend.workers.tasks import execute_pdf_indexing_job
             staged_resp, job_id = BookIndexingPipeline.stage_upload_for_background_indexing(
                 db=db,
                 book_in=book_in,
-                volume_number=volume_number,
+                volume_number=resolved_volume_number,
                 pdf_bytes=file_bytes,
                 filename=filename,
                 initiated_by_user_id=current_admin.id,
@@ -219,18 +220,18 @@ async def upload_and_index_pdf(
             )
             if background_tasks is not None and hasattr(background_tasks, "add_task"):
                 background_tasks.add_task(
-                    BookIndexingPipeline.retry_failed_job,
-                    db=db,
+                    execute_pdf_indexing_job,
                     job_id=job_id,
-                    pdf_bytes=file_bytes,
                     enable_ocr=enable_ocr,
+                    retain_unreadable_pages_for_review=retain_unreadable_pages_for_review,
                 )
             return staged_resp
 
         return BookIndexingPipeline.run_indexing_pipeline(
             db=db,
             book_in=book_in,
-            volume_number=volume_number,
+            volume_number=resolved_volume_number,
+
             pdf_bytes=file_bytes,
             filename=filename,
             initiated_by_user_id=current_admin.id,

@@ -144,6 +144,8 @@ data class ApiBook(
 data class ApiPdfUploadResponse(
   @param:Json(name = "book_id") val bookId: String? = null,
   @param:Json(name = "volume_id") val volumeId: String? = null,
+  @param:Json(name = "job_id") val jobId: String? = null,
+  @param:Json(name = "job_status") val jobStatus: String = "completed",
   @param:Json(name = "book_title_arabic") val bookTitleArabic: String = "",
   @param:Json(name = "title_arabic") val titleArabic: String = "",
   @param:Json(name = "title_english") val titleEnglish: String = "",
@@ -174,8 +176,34 @@ data class ApiBookStatusResponse(
   @param:Json(name = "processing_status") val processingStatus: String = "READY",
   @param:Json(name = "total_volumes") val totalVolumes: Int = 1,
   @param:Json(name = "indexed_volumes_count") val indexedVolumesCount: Int = 0,
+  @param:Json(name = "indexed_pages_count") val indexedPagesCount: Int = 0,
+  @param:Json(name = "latest_job_id") val latestJobId: String? = null,
+  @param:Json(name = "job_status") val jobStatus: String? = null,
+  @param:Json(name = "retry_count") val retryCount: Int = 0,
+  @param:Json(name = "ocr_pages_processed") val ocrPagesProcessed: Int = 0,
+  @param:Json(name = "pages_needing_manual_review") val pagesNeedingManualReview: Int = 0,
+  @param:Json(name = "error_message") val errorMessage: String? = null,
   @param:Json(name = "volumes") val volumes: List<ApiBookVolume> = emptyList()
 )
+
+@JsonClass(generateAdapter = true)
+data class ApiIndexJobStatus(
+  @param:Json(name = "id") val id: String,
+  @param:Json(name = "book_id") val bookId: String,
+  @param:Json(name = "volume_id") val volumeId: String? = null,
+  @param:Json(name = "status") val status: String = "pending",
+  @param:Json(name = "retry_count") val retryCount: Int = 0,
+  @param:Json(name = "max_retries") val maxRetries: Int = 3,
+  @param:Json(name = "total_pages_detected") val totalPagesDetected: Int = 0,
+  @param:Json(name = "pages_processed") val pagesProcessed: Int = 0,
+  @param:Json(name = "ocr_pages_processed") val ocrPagesProcessed: Int = 0,
+  @param:Json(name = "pages_needing_manual_review") val pagesNeedingManualReview: Int = 0,
+  @param:Json(name = "statements_extracted") val statementsExtracted: Int = 0,
+  @param:Json(name = "overall_quality_score") val overallQualityScore: Int = 0,
+  @param:Json(name = "error_log") val errorLog: String? = null,
+  @param:Json(name = "processing_log") val processingLog: String? = null
+)
+
 
 @JsonClass(generateAdapter = true)
 data class ApiBookmark(

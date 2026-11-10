@@ -28,8 +28,8 @@ def upgrade() -> None:
         sa.Column('role', sa.String(length=32), nullable=False, server_default='viewer'),
         sa.Column('is_active', sa.Boolean(), nullable=False, server_default=sa.text('true')),
         sa.Column('is_verified', sa.Boolean(), nullable=False, server_default=sa.text('false')),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_users_email'), 'users', ['email'], unique=True)
@@ -50,8 +50,8 @@ def upgrade() -> None:
         sa.Column('total_volumes', sa.Integer(), nullable=False, server_default='1'),
         sa.Column('is_verified', sa.Boolean(), nullable=False, server_default=sa.text('false')),
         sa.Column('description', sa.Text(), nullable=True),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_books_slug'), 'books', ['slug'], unique=True)
@@ -72,8 +72,8 @@ def upgrade() -> None:
         sa.Column('pdf_storage_path', sa.String(length=512), nullable=True),
         sa.Column('file_size_bytes', sa.Integer(), nullable=True),
         sa.Column('pdf_sha256', sa.String(length=64), nullable=True),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.ForeignKeyConstraint(['book_id'], ['books.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
         sa.UniqueConstraint('book_id', 'volume_number', name='uq_book_volume_number')
@@ -94,8 +94,8 @@ def upgrade() -> None:
         sa.Column('character_count', sa.Integer(), nullable=False, server_default='0'),
         sa.Column('quality_score', sa.Integer(), nullable=False, server_default='100'),
         sa.Column('is_text_layer_valid', sa.Boolean(), nullable=False, server_default=sa.text('true')),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.ForeignKeyConstraint(['book_id'], ['books.id'], ondelete='CASCADE'),
         sa.ForeignKeyConstraint(['volume_id'], ['book_volumes.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
@@ -123,8 +123,8 @@ def upgrade() -> None:
         sa.Column('death_year_hijri', sa.Integer(), nullable=True),
         sa.Column('places_of_stay', sa.String(length=255), nullable=True),
         sa.Column('biography_summary', sa.Text(), nullable=True),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.PrimaryKeyConstraint('id')
     )
     op.create_index(op.f('ix_narrators_canonical_name_arabic'), 'narrators', ['canonical_name_arabic'], unique=False)
@@ -144,8 +144,8 @@ def upgrade() -> None:
         sa.Column('alias_arabic', sa.String(length=255), nullable=False),
         sa.Column('alias_english', sa.String(length=255), nullable=True),
         sa.Column('alias_type', sa.String(length=64), nullable=False, server_default='alternative_name'),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.ForeignKeyConstraint(['narrator_id'], ['narrators.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
         sa.UniqueConstraint('narrator_id', 'alias_arabic', name='uq_narrator_alias_arabic')
@@ -163,8 +163,8 @@ def upgrade() -> None:
         sa.Column('relationship_type', sa.String(length=64), nullable=False),
         sa.Column('transmission_status', sa.String(length=64), nullable=False, server_default='verified_sama'),
         sa.Column('notes', sa.Text(), nullable=True),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.ForeignKeyConstraint(['narrator_id'], ['narrators.id'], ondelete='CASCADE'),
         sa.ForeignKeyConstraint(['related_narrator_id'], ['narrators.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
@@ -191,8 +191,8 @@ def upgrade() -> None:
         sa.Column('statement_arabic', sa.Text(), nullable=False),
         sa.Column('statement_english', sa.Text(), nullable=True),
         sa.Column('statement_roman_urdu', sa.Text(), nullable=True),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.ForeignKeyConstraint(['narrator_id'], ['narrators.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id')
     )
@@ -223,8 +223,8 @@ def upgrade() -> None:
         sa.Column('verification_status', sa.String(length=32), nullable=False, server_default='UNVERIFIED'),
         sa.Column('verification_failure_reasons', sa.Text(), nullable=True),
         sa.Column('pdf_page_url', sa.String(length=512), nullable=True),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.ForeignKeyConstraint(['statement_id'], ['scholarly_statements.id'], ondelete='CASCADE'),
         sa.ForeignKeyConstraint(['book_id'], ['books.id'], ondelete='CASCADE'),
         sa.ForeignKeyConstraint(['volume_id'], ['book_volumes.id'], ondelete='CASCADE'),
@@ -253,8 +253,8 @@ def upgrade() -> None:
         sa.Column('overall_quality_score', sa.Integer(), nullable=False, server_default='0'),
         sa.Column('error_log', sa.Text(), nullable=True),
         sa.Column('processing_log', sa.Text(), nullable=True),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.ForeignKeyConstraint(['book_id'], ['books.id'], ondelete='CASCADE'),
         sa.ForeignKeyConstraint(['volume_id'], ['book_volumes.id'], ondelete='CASCADE'),
         sa.ForeignKeyConstraint(['initiated_by_user_id'], ['users.id'], ondelete='SET NULL'),
@@ -272,8 +272,8 @@ def upgrade() -> None:
         sa.Column('user_id', sa.String(length=36), nullable=False),
         sa.Column('narrator_id', sa.String(length=36), nullable=False),
         sa.Column('custom_notes', sa.Text(), nullable=True),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
         sa.ForeignKeyConstraint(['narrator_id'], ['narrators.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id'),
@@ -290,8 +290,8 @@ def upgrade() -> None:
         sa.Column('query_text', sa.String(length=255), nullable=False),
         sa.Column('query_language', sa.String(length=16), nullable=False, server_default='ar'),
         sa.Column('results_count', sa.Integer(), nullable=False, server_default='0'),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='CASCADE'),
         sa.PrimaryKeyConstraint('id')
     )
@@ -310,8 +310,8 @@ def upgrade() -> None:
         sa.Column('gemini_used', sa.String(length=16), nullable=True),
         sa.Column('tokens_consumed', sa.Integer(), nullable=False, server_default='0'),
         sa.Column('response_time_ms', sa.Integer(), nullable=False, server_default='0'),
-        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
-        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('now()'), nullable=False),
+        sa.Column('created_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
+        sa.Column('updated_at', sa.DateTime(timezone=True), server_default=sa.text('CURRENT_TIMESTAMP'), nullable=False),
         sa.ForeignKeyConstraint(['user_id'], ['users.id'], ondelete='SET NULL'),
         sa.PrimaryKeyConstraint('id')
     )
