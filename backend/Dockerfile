@@ -1,0 +1,44 @@
+# =============================================================================
+# RawihGrading FastAPI Backend — Google Cloud Run Production Dockerfile
+# =============================================================================
+FROM python:3.11-slim
+
+# Prevent python from writing pyc files and buffering stdout/stderr
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=8080 \
+    ENVIRONMENT=production \
+    PYTHONPATH=/app
+
+WORKDIR /app
+
+# Install minimal OS dependencies required by psycopg2 and PyMuPDF
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+# Security: Create non-root system user and group
+RUN groupadd -r rawih && useradd -r -g rawih -d /app -s /sbin/nologin rawih
+
+# Install Python dependencies
+COPY requirements.txt /app/requirements.txt
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r /app/requirements.txt
+
+# Copy application source code and migrations
+COPY . /app/backend
+COPY alembic.ini /app/alembic.ini
+
+# Ensure scratch directory, alembic symlink, and workspace are owned by non-root user
+RUN ln -sf /app/backend/alembic /app/alembic && \
+    mkdir -p /tmp/rawih_local_storage && \
+    chown -R rawih:rawih /app /tmp/rawih_local_storage
+
+USER rawih
+
+# Cloud Run defaults to listening on port 8080 (or $PORT)
+EXPOSE 8080
+
+# Production Cloud Run entrypoint: dynamic PORT binding with uvicorn
+CMD ["sh", "-c", "exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8080} --workers 2 --access-log"]

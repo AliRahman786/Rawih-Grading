@@ -1,0 +1,43 @@
+# Git and version control
+.git
+.gitignore
+.github
+
+# Environment files and credentials
+.env
+*.env
+*.pem
+*.key
+*.jks
+service-account*.json
+credentials.json
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+.venv/
+env/
+venv/
+
+# Local build artifacts and caches
+.gradle/
+gradle/
+app/
+*.apk
+*.aab
+
+# OS and temporary files
+.DS_Store
+Thumbs.db
+*.log
+*-debug.log
+tmp/
+/tmp/*

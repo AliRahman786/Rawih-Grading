@@ -1,16 +1,48 @@
+# Git and version control
 .git
+.gitignore
 .github
-.gradle
-.idea
-app/build
-build
+
+# Environment files and credentials
+.env
+*.env
+*.pem
+*.key
+*.jks
+service-account*.json
+credentials.json
+debug.keystore*
+
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+.venv/
+env/
+venv/
+
+# Android build artifacts and local development files
+app/
+gradle/
+gradlew*
+*.gradle*
+local.properties
+.idea/
+.gradle/
 *.apk
 *.aab
-*.keystore
-*.keystore.base64
-*.jks
-.env
-local.properties
-__pycache__
-*.pyc
-.pytest_cache
+
+# OS and temporary files
+.DS_Store
+Thumbs.db
+*.log
+*-debug.log
+tmp/
+/tmp/*
