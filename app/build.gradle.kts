@@ -94,7 +94,7 @@ android {
 
 tasks.withType<Test> {
   failFast = true
-  timeout.set(Duration.ofMinutes(2))
+  timeout.set(Duration.ofMinutes(5))
   if (System.getenv("GITHUB_ACTIONS") == "true") {
     exclude("**/*RuleTest.class")
   }

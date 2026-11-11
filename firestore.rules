@@ -37,6 +37,13 @@ service cloud.firestore {
              data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function isValidNarratorRecord(data) {
+      return data.id is string && data.id.size() >= 1 && data.id.size() <= 128 &&
+             data.nameArabic is string && data.nameArabic.size() >= 1 &&
+             data.canonicalName is string && data.canonicalName.size() >= 1 &&
+             data.generation is string;
+    }
+
     // 3. Per-User Researcher Sync Collection (/users/{userId})
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -59,6 +66,19 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'preferredLanguage', 'bookmarkedNarratorIds', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+    }
+
+    // 4. Narrators & Jarh wa Ta'dil Evaluations (/narrators/{narratorId})
+    match /narrators/{narratorId} {
+      allow get, list: if isSignedIn();
+      allow create, update: if isSignedIn() && isValidNarratorRecord(incoming());
+      allow delete: if false;
+
+      match /evaluations/{evaluationId} {
+        allow get, list: if isSignedIn();
+        allow create, update: if isSignedIn();
+        allow delete: if false;
+      }
     }
   }
 }

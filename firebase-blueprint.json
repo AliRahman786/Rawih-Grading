@@ -44,12 +44,98 @@
         "createdAt",
         "updatedAt"
       ]
+    },
+    "NarratorRecord": {
+      "title": "NarratorRecord",
+      "description": "Canonical Hadith narrator biographical and Jarh wa Ta'dil (criticism and appraisal) dossier stored in Firestore.",
+      "type": "object",
+      "properties": {
+        "id": {
+          "type": "string",
+          "description": "Unique identifier of the narrator."
+        },
+        "nameArabic": {
+          "type": "string",
+          "description": "Full Arabic name of the narrator."
+        },
+        "nameEnglish": {
+          "type": "string",
+          "description": "English transliterated name."
+        },
+        "canonicalName": {
+          "type": "string",
+          "description": "Primary scholarly reference name."
+        },
+        "kunya": {
+          "type": "string",
+          "description": "Documented Kunyah (agnomen)."
+        },
+        "nasab": {
+          "type": "string",
+          "description": "Verified lineage and geographical affiliation."
+        },
+        "generation": {
+          "type": "string",
+          "description": "Tabaqah / generation (Sahabi, Tabi'i, etc.)."
+        },
+        "generationArabic": {
+          "type": "string",
+          "description": "Arabic generation label."
+        },
+        "overallGradeArabic": {
+          "type": "string",
+          "description": "General scholarly rank in Arabic."
+        },
+        "overallGradeEnglish": {
+          "type": "string",
+          "description": "General scholarly rank in English."
+        },
+        "deathYearHijri": {
+          "type": "integer",
+          "description": "Year of death in Hijri calendar."
+        },
+        "biographyArabic": {
+          "type": "string",
+          "description": "Arabic biographical summary."
+        },
+        "biographyEnglish": {
+          "type": "string",
+          "description": "English biographical summary."
+        },
+        "biographyRomanUrdu": {
+          "type": "string",
+          "description": "Roman Urdu biographical summary."
+        },
+        "evaluationsCount": {
+          "type": "integer",
+          "description": "Total number of verified Jarh wa Ta'dil critic statements."
+        },
+        "evaluations": {
+          "type": "array",
+          "description": "List of individual Jarh wa Ta'dil criticism and appraisal evaluations."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server update timestamp."
+        }
+      },
+      "required": [
+        "id",
+        "nameArabic",
+        "canonicalName",
+        "generation"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserSyncProfile",
       "description": "Per-user researcher synchronization document isolated by Firebase Auth UID."
+    },
+    "/narrators/{narratorId}": {
+      "schema": "NarratorRecord",
+      "description": "Canonical Hadith narrator with complete Jarh wa Ta'dil evaluations in Cloud Firestore."
     }
   }
 }

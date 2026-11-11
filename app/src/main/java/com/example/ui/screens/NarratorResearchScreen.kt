@@ -70,24 +70,23 @@ fun NarratorResearchScreen(
     }
 
     val selectedNarrator = narrators.find { it.id == phoneDetailNarratorId }
-    if (selectedNarrator != null) {
-      NarratorDetailView(
-        narrator = selectedNarrator,
-        language = language,
-        activeAiResult = activeAiResult,
-        isAiLoading = isAiLoading,
-        aiErrorMessage = aiErrorMessage,
-        onBack = { phoneDetailNarratorId = null },
-        onToggleBookmark = { onToggleBookmark(selectedNarrator.id) },
-        onTranslateEnglish = onTranslateEnglish,
-        onTranslateRomanUrdu = onTranslateRomanUrdu,
-        onExplainPassage = onExplainPassage,
-        onStructuredEvidence = onStructuredEvidence,
-        onOpenPdfViewer = onOpenPdfViewer,
-        onDismissAiResult = onDismissAiResult
-      )
-      return
-    }
+    JarhWaTadilDetailScreen(
+      narratorId = phoneDetailNarratorId!!,
+      language = language,
+      isBookmarked = selectedNarrator?.isBookmarked ?: false,
+      activeAiResult = activeAiResult,
+      isAiLoading = isAiLoading,
+      aiErrorMessage = aiErrorMessage,
+      onBack = { phoneDetailNarratorId = null },
+      onToggleBookmark = { onToggleBookmark(phoneDetailNarratorId!!) },
+      onTranslateEnglish = onTranslateEnglish,
+      onTranslateRomanUrdu = onTranslateRomanUrdu,
+      onExplainPassage = onExplainPassage,
+      onStructuredEvidence = onStructuredEvidence,
+      onOpenPdfViewer = onOpenPdfViewer,
+      onDismissAiResult = onDismissAiResult
+    )
+    return
   }
 
   val selectedNarrator = narrators.find { it.id == selectedNarratorId } ?: narrators.firstOrNull()

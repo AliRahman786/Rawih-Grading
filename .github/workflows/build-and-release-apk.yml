@@ -49,6 +49,7 @@ jobs:
           cat << 'EOF' > "$ANDROID_SDK_DIR/licenses/android-sdk-preview-license"
           84831b9409646a918e30573bab4c9c91346d8abd
           504667f4c0de7af1a06de9f4b1727b84351f2910
+          7ff6e4025b04a7304fb6229b947042235a930706
           EOF
 
           echo "ANDROID_HOME=${ANDROID_SDK_DIR}" >> "$GITHUB_ENV"
@@ -57,8 +58,10 @@ jobs:
           # Pre-install platform 36 & build-tools 36.0.0 if sdkmanager is available
           SDKMGR=$(find "$ANDROID_SDK_DIR" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
           if [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --channel=3 --licenses > /dev/null 2>&1 || true
             yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
-            "$SDKMGR" "platform-tools" "platforms;android-36" "build-tools;36.0.0" > /dev/null 2>&1 || true
+            "$SDKMGR" --channel=3 "platform-tools" "platforms;android-36" "build-tools;36.0.0" || \
+              "$SDKMGR" "platform-tools" "platforms;android-36" "build-tools;36.0.0" || true
           fi
 
       - name: Set up Gradle 9.3.1
@@ -138,7 +141,23 @@ jobs:
             poppler-utils \
             fonts-hosny-amiri \
             libraqm0
-          python3 -m pip install --upgrade pip
+          python3 -m pip install --upgrade pip --break-system-packages || python3 -m pip install --upgrade pip
+          python3 -m pip install --break-system-packages \
+            fastapi \
+            uvicorn \
+            pydantic \
+            pydantic-settings \
+            sqlalchemy \
+            alembic \
+            httpx \
+            Pillow \
+            pytesseract \
+            pdf2image \
+            python-multipart \
+            pytest \
+            pytest-asyncio \
+            python-dotenv \
+            pymupdf || \
           python3 -m pip install \
             fastapi \
             uvicorn \
@@ -158,13 +177,14 @@ jobs:
 
       - name: Run Backend & Android Unit Verification Tests
         run: |
-          python3 -m unittest discover -s backend/tests -p "test_*.py"
-          pytest backend/tests -v
+          PYTHONPATH=. python3 -m unittest discover -s backend/tests -p "test_*.py"
+          PYTHONPATH=. pytest backend/tests -v
           ./gradlew :app:testDebugUnitTest \
             --tests "com.example.ExampleUnitTest" \
             --tests "com.example.ExampleRobolectricTest" \
             --tests "com.example.RawihViewModelTest" \
             --tests "com.example.EpubProcessingServiceTest" \
+            --tests "com.example.JarhWaTadilDetailTest" \
             --no-daemon --no-configuration-cache
 
       - name: Build Debug & Signed Release APKs
