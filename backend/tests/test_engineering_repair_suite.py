@@ -217,6 +217,7 @@ class TestEngineeringRepairSuite(unittest.TestCase):
                 description=None,
                 enable_ocr=True,
                 retain_unreadable_pages_for_review=False,
+                background_tasks=None,
                 current_admin=admin,
                 db=db,
             )
@@ -446,6 +447,7 @@ class TestEngineeringRepairSuite(unittest.TestCase):
                     book_title_english="Title",
                     author_arabic="المؤلف",
                     author_english="Author",
+                    background_tasks=None,
                     current_admin=admin,
                     db=_InMemoryPipelineSession(),
                 )

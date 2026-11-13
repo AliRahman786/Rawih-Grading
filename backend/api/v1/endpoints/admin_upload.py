@@ -131,6 +131,7 @@ def _unwrap_form(val, default=None):
     ),
 )
 async def upload_and_index_pdf(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(..., description="Arabic reference book PDF file"),
     book_id: Optional[str] = Form(None, description="Optional canonical Book ID"),
     title_arabic: Optional[str] = Form(None, description="Arabic book title"),
@@ -152,7 +153,6 @@ async def upload_and_index_pdf(
     enable_ocr: bool = Form(True, description="Enable Arabic OCR on scanned or mixed pages"),
     retain_unreadable_pages_for_review: bool = Form(False, description="Retain unreadable scanned pages flagged for manual review"),
     run_in_background: bool = Form(False, description="Stage upload in GCS and execute OCR/indexing in a background worker"),
-    background_tasks: BackgroundTasks = BackgroundTasks(),
     current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db),
 ):

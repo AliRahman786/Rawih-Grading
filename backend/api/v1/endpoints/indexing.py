@@ -1,8 +1,9 @@
 from typing import List, Optional
 from backend.api.fastapi_compat import APIRouter, Depends, HTTPException, Query, status
 try:
-    from fastapi import File, Form, UploadFile
+    from fastapi import BackgroundTasks, File, Form, UploadFile
 except ImportError:
+    BackgroundTasks = object
     File = Form = lambda *a, **kw: None
     UploadFile = object
 
@@ -33,6 +34,7 @@ router = APIRouter()
     description="Canonical alias to /api/v1/admin/pdf/upload so clients calling either endpoint use the identical multipart contract."
 )
 async def upload_pdf_via_indexing_endpoint(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(..., description="Arabic reference book PDF file"),
     book_id: Optional[str] = Form(None),
     title_arabic: Optional[str] = Form(None),
@@ -71,6 +73,7 @@ async def upload_pdf_via_indexing_endpoint(
         description=description,
         enable_ocr=enable_ocr,
         retain_unreadable_pages_for_review=retain_unreadable_pages_for_review,
+        background_tasks=background_tasks,
         current_admin=current_admin,
         db=db,
     )

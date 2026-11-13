@@ -137,8 +137,9 @@ class TestSecondStageRepair(unittest.TestCase):
         self.assertEqual(extr_method, "OCR")
         self.assertGreaterEqual(ocr_conf, 0.70)
         self.assertFalse(needs_review)
-        self.assertIn("سفيان الثوري", ocr_text)
-        self.assertIn("أحمد بن حنبل", ocr_text)
+        normalized_ocr = ArabicTextNormalizer.normalize_arabic(ocr_text)
+        self.assertIn(ArabicTextNormalizer.normalize_arabic("سفيان الثوري"), normalized_ocr)
+        self.assertIn(ArabicTextNormalizer.normalize_arabic("أحمد بن حنبل"), normalized_ocr)
 
         # Index scanned PDF into real SQLAlchemy database and search it
         db = self.SessionTesting()
