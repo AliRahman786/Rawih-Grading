@@ -35,12 +35,27 @@ from backend.tests.sample_pdf_factory import create_image_only_pdf_bytes, create
 from backend.workers.tasks import execute_pdf_indexing_job, recover_incomplete_jobs
 
 
+def _resolve_amiri_font_path() -> str:
+    candidates = [
+        "/usr/share/fonts/opentype/hosny-amiri/Amiri-Regular.ttf",
+        "/usr/share/fonts/truetype/hosny-amiri/Amiri-Regular.ttf",
+    ]
+    for path in candidates:
+        if os.path.exists(path):
+            return path
+    for root, _, files in os.walk("/usr/share/fonts"):
+        for name in files:
+            if name.lower() == "amiri-regular.ttf":
+                return os.path.join(root, name)
+    raise FileNotFoundError("Amiri-Regular.ttf not found under /usr/share/fonts; install fonts-hosny-amiri.")
+
+
 def _create_scanned_arabic_pdf_bytes(lines: list[str], width: int = 1600, height: int = 900) -> bytes:
     """
     Renders Arabic lines onto a high-DPI raster image using the Amiri Arabic font and saves
     as an image-only PDF with zero text layer (simulating a real scanned classical manuscript).
     """
-    font_path = "/usr/share/fonts/opentype/hosny-amiri/Amiri-Regular.ttf"
+    font_path = _resolve_amiri_font_path()
     img = Image.new("RGB", (width, height), "white")
     draw = ImageDraw.Draw(img)
     font = ImageFont.truetype(font_path, 46)
