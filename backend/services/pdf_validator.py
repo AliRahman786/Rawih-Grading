@@ -453,6 +453,41 @@ class PdfValidationService:
         return hashlib.sha256(file_bytes).hexdigest()
 
     @classmethod
+    def count_pdf_pages_without_ocr(cls, pdf_bytes: bytes) -> int:
+        """
+        Validates that pdf_bytes has a valid %PDF- magic header and counts physical PDF pages
+        without performing any OCR, text extraction, or search indexing.
+        Used exclusively for Customer Library PDF uploads.
+        """
+        if not pdf_bytes or not pdf_bytes.startswith(b"%PDF-"):
+            raise ValueError("Invalid PDF file: missing %PDF- header.")
+
+        try:
+            import fitz  # PyMuPDF
+            doc = fitz.open(stream=pdf_bytes, filetype="pdf")
+            count = len(doc)
+            doc.close()
+            if count > 0:
+                return count
+        except Exception:
+            pass
+
+        page_matches = re.findall(rb"/Type\s*/Page\b", pdf_bytes)
+        if page_matches:
+            return len(page_matches)
+
+        count_match = re.search(rb"/Count\s+(\d+)", pdf_bytes)
+        if count_match:
+            try:
+                parsed = int(count_match.group(1))
+                if parsed > 0:
+                    return parsed
+            except ValueError:
+                pass
+
+        return 1
+
+    @classmethod
     def validate_and_extract_detailed(
         cls,
         file_bytes: bytes,

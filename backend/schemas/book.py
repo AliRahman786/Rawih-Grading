@@ -15,8 +15,24 @@ class BookVolumeBase(BaseModel):
     storage_backend: Optional[str] = None
     file_size_bytes: Optional[int] = None
     pdf_sha256: Optional[str] = None
+    pdf_total_pages: int = Field(default=0, ge=0)
+    pdf_processing_status: Optional[str] = None
     processing_status: str = "PENDING"
     uploaded_at: Optional[datetime] = None
+
+    # Independent EPUB search engine storage metadata
+    epub_gcs_bucket_name: Optional[str] = None
+    epub_gcs_object_name: Optional[str] = None
+    epub_storage_path: Optional[str] = None
+    epub_original_filename: Optional[str] = None
+    epub_content_type: Optional[str] = None
+    epub_storage_backend: Optional[str] = None
+    epub_file_size_bytes: Optional[int] = None
+    epub_sha256: Optional[str] = None
+    epub_total_pages: int = Field(default=0, ge=0)
+    epub_chapters_count: int = Field(default=0, ge=0)
+    epub_processing_status: Optional[str] = None
+    epub_uploaded_at: Optional[datetime] = None
 
 
 class BookVolumeRead(BookVolumeBase):
@@ -29,6 +45,7 @@ class BookVolumeRead(BookVolumeBase):
 class BookPageBase(BaseModel):
     pdf_page_number: int = Field(..., ge=1)
     printed_page_number: Optional[int] = None
+    chapter_title: Optional[str] = None
     page_text_arabic: str
     character_count: int = 0
     is_text_layer_valid: bool = True

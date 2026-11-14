@@ -44,6 +44,13 @@ class EpubUploadResponse(BaseModel):
     narrators_matched: int = 0
     statements_extracted: int = 0
     citations_recorded: int = 0
+    epub_storage_uri: Optional[str] = None
+    epub_gcs_bucket_name: Optional[str] = None
+    epub_gcs_object_name: Optional[str] = None
+    epub_sha256: Optional[str] = None
+    epub_file_size_bytes: Optional[int] = None
+    epub_original_filename: Optional[str] = None
+    storage_backend: Optional[str] = None
     status: str = "INDEXED"
     message: str = ""
     indexed_at: Optional[datetime] = None
@@ -73,6 +80,9 @@ class CustomerLibraryBookVolume(BaseModel):
     volume_title: Optional[str] = None
     total_pages: int = 0
     file_size_bytes: Optional[int] = None
+    pdf_sha256: Optional[str] = None
+    original_filename: Optional[str] = None
+    gcs_object_name: Optional[str] = None
     pdf_url: Optional[str] = None
     has_pdf: bool = True
 

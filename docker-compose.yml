@@ -32,6 +32,8 @@ services:
       SECRET_KEY: ${SECRET_KEY:-rawih_compose_dev_secret_key_at_least_32_characters_long}
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
       GCS_BUCKET_NAME: ${GCS_BUCKET_NAME:-rawih-books-bucket}
+      GCS_EPUB_PREFIX: ${GCS_EPUB_PREFIX:-search-data}
+      GCS_PDF_PREFIX: ${GCS_PDF_PREFIX:-digital-library}
       RAWIH_USE_GCS: ${RAWIH_USE_GCS:-false}
       RAWIH_LOCAL_STORAGE_DIR: /tmp/rawih_local_storage
       RAWIH_OCR_LANG: ara
@@ -67,6 +69,8 @@ services:
       SECRET_KEY: ${SECRET_KEY:-rawih_compose_dev_secret_key_at_least_32_characters_long}
       GCP_PROJECT_ID: ${GCP_PROJECT_ID:-}
       GCS_BUCKET_NAME: ${GCS_BUCKET_NAME:-rawih-books-bucket}
+      GCS_EPUB_PREFIX: ${GCS_EPUB_PREFIX:-search-data}
+      GCS_PDF_PREFIX: ${GCS_PDF_PREFIX:-digital-library}
       RAWIH_USE_GCS: ${RAWIH_USE_GCS:-false}
       RAWIH_LOCAL_STORAGE_DIR: /tmp/rawih_local_storage
       RAWIH_OCR_LANG: ara

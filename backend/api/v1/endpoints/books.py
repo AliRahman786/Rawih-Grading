@@ -325,52 +325,9 @@ def stream_pdf_volume(
 def list_customer_library_books(
     db: Session = Depends(get_db)
 ):
-    books = db.query(Book).all() if hasattr(db, "query") else []
-    result: List[CustomerLibraryBook] = []
-
-    for b in books:
-        vols = db.query(BookVolume).filter(BookVolume.book_id == b.id).order_by(BookVolume.volume_number).all()
-        # Filter for volumes that have a PDF reading copy
-        pdf_vols: List[CustomerLibraryBookVolume] = []
-        for v in vols:
-            has_pdf = bool(getattr(v, "pdf_storage_path", None) or getattr(v, "gcs_object_name", None))
-            deep_link = None
-            if has_pdf:
-                deep_link = StorageService.get_page_deep_link(
-                    book_id=b.id,
-                    volume_number=v.volume_number,
-                    pdf_page_number=1,
-                    pdf_storage_path=getattr(v, "pdf_storage_path", None),
-                    db=db,
-                    volume=v,
-                )
-            pdf_vols.append(
-                CustomerLibraryBookVolume(
-                    volume_number=v.volume_number,
-                    volume_title=getattr(v, "volume_title", None) or f"Volume {v.volume_number}",
-                    total_pages=int(getattr(v, "total_pages", 0) or 0),
-                    file_size_bytes=getattr(v, "file_size_bytes", None),
-                    pdf_url=deep_link,
-                    has_pdf=has_pdf,
-                )
-            )
-
-        result.append(
-            CustomerLibraryBook(
-                book_id=b.id,
-                title_arabic=b.title_arabic,
-                title_english=b.title_english,
-                author_arabic=b.author_arabic,
-                author_english=b.author_english,
-                death_year_hijri=getattr(b, "author_death_year_hijri", None),
-                description=getattr(b, "description", None),
-                total_volumes=int(getattr(b, "total_volumes", len(pdf_vols) or 1)),
-                available_volumes=pdf_vols,
-                has_pdf_copies=any(pv.has_pdf for pv in pdf_vols),
-            )
-        )
-
-    return result
+    if db is None or not hasattr(db, "query"):
+        return []
+    return CitationConnectionService.get_customer_library_books(db)
 
 
 @router.get(

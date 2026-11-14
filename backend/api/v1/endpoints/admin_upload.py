@@ -347,11 +347,18 @@ async def upload_and_index_epub(
             book_id=book_id,
             author_death_year_hijri=author_death_year_hijri,
             user_id=getattr(current_admin, "id", None),
+            filename=filename,
         )
     except ValueError as val_err:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=str(val_err),
+        )
+    except RuntimeError as storage_err:
+        logger.error(f"Cloud storage failure during EPUB upload '{filename}': {storage_err}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(storage_err),
         )
     except Exception as exc:
         logger.error(f"Failed to index EPUB '{filename}': {exc}", exc_info=True)
@@ -406,6 +413,17 @@ async def upload_pdf_to_customer_library(
             author_death_year_hijri=author_death_year_hijri,
         )
         return BookVolumeRead.model_validate(volume)
+    except ValueError as val_err:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=str(val_err),
+        )
+    except RuntimeError as storage_err:
+        logger.error(f"Cloud storage failure during Customer Library PDF upload '{filename}': {storage_err}")
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=str(storage_err),
+        )
     except Exception as exc:
         logger.error(f"Failed to store PDF for customer library '{filename}': {exc}", exc_info=True)
         raise HTTPException(

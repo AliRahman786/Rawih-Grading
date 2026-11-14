@@ -75,8 +75,12 @@ class CitationConnectionService:
                 message="PDF reading copy unavailable in Customer Library."
             )
 
-        total_pdf_pages = int(getattr(volume, "total_pages", 0) or 0)
-        base_pdf_url = StorageService.get_page_deep_link(
+        total_pdf_pages = int(
+            getattr(volume, "pdf_total_pages", 0)
+            or getattr(volume, "total_pages", 0)
+            or 0
+        )
+        base_pdf_url = StorageService.generate_customer_pdf_access_url(
             book_id=resolved_book_id,
             volume_number=volume_number,
             pdf_page_number=1,
@@ -102,7 +106,7 @@ class CitationConnectionService:
                 message="Opening volume cover due to unspecified printed page."
             )
 
-        # Check if an exact verified printed page record exists
+        # Check if an exact verified physical PDF page record exists (or EPUB chapter metadata)
         verified_match = (
             db.query(BookPage)
             .filter(
@@ -112,30 +116,37 @@ class CitationConnectionService:
             .first()
         )
 
-        if verified_match and getattr(verified_match, "pdf_page_number", None):
-            pdf_pg = verified_match.pdf_page_number
-            verified_url = StorageService.get_page_deep_link(
-                book_id=resolved_book_id,
-                volume_number=volume_number,
-                pdf_page_number=pdf_pg,
-                pdf_storage_path=getattr(volume, "pdf_storage_path", None),
-                db=db,
-                volume=volume,
-            )
-            return CitationConnectionResponse(
-                book_id=resolved_book_id,
-                book_title_arabic=book_title_ar,
-                book_title_english=book_title_en,
-                volume_number=volume_number,
-                printed_page_number=printed_page_number,
-                chapter_title=chapter_title,
-                pdf_page_number=pdf_pg,
-                mapping_status="VERIFIED",
-                is_verified=True,
-                is_uncertain=False,
-                pdf_url=verified_url,
-                message=f"Verified connection: Printed page {printed_page_number} corresponds to PDF page {pdf_pg}."
-            )
+        if verified_match:
+            if not chapter_title and getattr(verified_match, "chapter_title", None):
+                chapter_title = getattr(verified_match, "chapter_title", None)
+
+            if (
+                getattr(verified_match, "extraction_method", "TEXT_LAYER") != "EPUB"
+                and getattr(verified_match, "pdf_page_number", None)
+            ):
+                pdf_pg = verified_match.pdf_page_number
+                verified_url = StorageService.generate_customer_pdf_access_url(
+                    book_id=resolved_book_id,
+                    volume_number=volume_number,
+                    pdf_page_number=pdf_pg,
+                    pdf_storage_path=getattr(volume, "pdf_storage_path", None),
+                    db=db,
+                    volume=volume,
+                )
+                return CitationConnectionResponse(
+                    book_id=resolved_book_id,
+                    book_title_arabic=book_title_ar,
+                    book_title_english=book_title_en,
+                    volume_number=volume_number,
+                    printed_page_number=printed_page_number,
+                    chapter_title=chapter_title,
+                    pdf_page_number=pdf_pg,
+                    mapping_status="VERIFIED",
+                    is_verified=True,
+                    is_uncertain=False,
+                    pdf_url=verified_url,
+                    message=f"Verified connection: Printed page {printed_page_number} corresponds to PDF page {pdf_pg}."
+                )
 
         # If printed page is within total PDF pages:
         # Classical books usually have a front-matter offset (e.g. 10-20 pages) between printed text and PDF pages.
@@ -150,7 +161,7 @@ class CitationConnectionService:
         )
 
         clamped_page = min(printed_page_number, total_pdf_pages) if total_pdf_pages > 0 else 1
-        page_url = StorageService.get_page_deep_link(
+        page_url = StorageService.generate_customer_pdf_access_url(
             book_id=resolved_book_id,
             volume_number=volume_number,
             pdf_page_number=clamped_page,
@@ -181,6 +192,7 @@ class CitationConnectionService:
     def get_customer_library_books(cls, db: Session):
         """
         Lists books available in Customer Reading Library with their PDF volume details.
+        Reads exclusively from PDF storage metadata columns so EPUB metadata never leaks into Customer Library.
         """
         from backend.schemas.epub import CustomerLibraryBook, CustomerLibraryBookVolume
 
@@ -192,8 +204,14 @@ class CitationConnectionService:
             for v in volumes:
                 has_pdf = bool(getattr(v, "pdf_storage_path", None) or getattr(v, "gcs_object_name", None))
                 deep_link = None
+                pdf_pages = 0
                 if has_pdf:
-                    deep_link = StorageService.get_page_deep_link(
+                    pdf_pages = int(
+                        getattr(v, "pdf_total_pages", 0)
+                        or getattr(v, "total_pages", 0)
+                        or 0
+                    )
+                    deep_link = StorageService.generate_customer_pdf_access_url(
                         book_id=b.id,
                         volume_number=v.volume_number,
                         pdf_page_number=1,
@@ -205,8 +223,11 @@ class CitationConnectionService:
                     CustomerLibraryBookVolume(
                         volume_number=v.volume_number,
                         volume_title=getattr(v, "volume_title", None) or f"Volume {v.volume_number}",
-                        total_pages=int(getattr(v, "total_pages", 0) or 0),
-                        file_size_bytes=getattr(v, "file_size_bytes", None),
+                        total_pages=pdf_pages,
+                        file_size_bytes=getattr(v, "file_size_bytes", None) if has_pdf else None,
+                        pdf_sha256=getattr(v, "pdf_sha256", None) if has_pdf else None,
+                        original_filename=getattr(v, "original_filename", None) if has_pdf else None,
+                        gcs_object_name=getattr(v, "gcs_object_name", None) if has_pdf else None,
                         pdf_url=deep_link,
                         has_pdf=has_pdf,
                     )

@@ -49,6 +49,8 @@ class Settings(BaseSettings):
     # Google Cloud Configuration
     GCP_PROJECT_ID: str = os.getenv("GCP_PROJECT_ID", "")
     GCS_BUCKET_NAME: str = os.getenv("GCS_BUCKET_NAME", "rawih-books-bucket")
+    GCS_EPUB_PREFIX: str = os.getenv("GCS_EPUB_PREFIX", "search-data")
+    GCS_PDF_PREFIX: str = os.getenv("GCS_PDF_PREFIX", "digital-library")
 
     # CORS Settings
     ALLOWED_ORIGINS: Union[str, List[str]] = [
