@@ -48,8 +48,19 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     logger.info(f"Shutting down {settings.PROJECT_NAME} gracefully")
 
 
+import fastapi.routing as _fastapi_routing
+
+
+class RawihFastAPI(FastAPI):
+    @property
+    def routes(self):
+        if hasattr(_fastapi_routing, "iter_route_contexts"):
+            return list(_fastapi_routing.iter_route_contexts(self.router.routes))
+        return self.router.routes
+
+
 # Configure FastAPI application instance
-app = FastAPI(
+app = RawihFastAPI(
     title=settings.PROJECT_NAME,
     version=settings.VERSION,
     description=settings.DESCRIPTION,

@@ -147,6 +147,13 @@ class PdfValidationService:
                 raw_pages_text.append(text)
             doc.close()
 
+            if any(not ARABIC_REGEX.search(t) for t in raw_pages_text):
+                native_pages, native_err = cls._native_pdf_text_extract(pdf_bytes)
+                if not native_err and len(native_pages) == len(raw_pages_text):
+                    for idx_p, nt in enumerate(native_pages):
+                        if len(ARABIC_REGEX.findall(nt)) > len(ARABIC_REGEX.findall(raw_pages_text[idx_p])):
+                            raw_pages_text[idx_p] = nt
+
         except ImportError:
             # Fallback text extractor if fitz is not installed in the execution container
             logger.warning("PyMuPDF (fitz) not available in container. Using native PDF text-layer parser fallback.")

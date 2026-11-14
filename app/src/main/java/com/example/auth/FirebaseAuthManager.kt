@@ -58,7 +58,9 @@ object FirebaseAuthManager {
   }
 
   private fun getServerClientIdOrNull(context: Context): String? {
-    return runCatching { context.getString(R.string.default_web_client_id) }
+    val resId = context.resources.getIdentifier("default_web_client_id", "string", context.packageName)
+    if (resId == 0) return null
+    return runCatching { context.getString(resId) }
       .getOrNull()
       ?.takeIf { it.isNotBlank() }
   }

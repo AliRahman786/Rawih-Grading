@@ -118,6 +118,7 @@ jobs:
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           SECRET_STORE_PASSWORD: ${{ secrets.STORE_PASSWORD }}
           SECRET_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+          GOOGLE_SERVICES_JSON_SECRET: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
           chmod +x ./gradlew
           ./gradlew --version
@@ -125,6 +126,63 @@ jobs:
           # 1. Ensure .env exists for Secrets Gradle Plugin
           if [ ! -f .env ]; then
             cp .env.example .env
+          fi
+
+          # 1b. Ensure app/google-services.json exists (AI Studio strips google-services.json on GitHub export)
+          if [ ! -f app/google-services.json ]; then
+            if [ -n "$GOOGLE_SERVICES_JSON_SECRET" ]; then
+              printf '%s\n' "$GOOGLE_SERVICES_JSON_SECRET" > app/google-services.json
+            else
+              cat << 'EOF_GS' > app/google-services.json
+          {
+            "project_info": {
+              "project_number": "629022206396",
+              "project_id": "gen-lang-client-0708859370",
+              "storage_bucket": "gen-lang-client-0708859370.firebasestorage.app"
+            },
+            "client": [
+              {
+                "client_info": {
+                  "mobilesdk_app_id": "1:629022206396:android:dfb761abfb182c7b5863b9",
+                  "android_client_info": {
+                    "package_name": "com.rawihgrading.app"
+                  }
+                },
+                "oauth_client": [
+                  {
+                    "client_id": "629022206396-hq1vihn789a4f4q4f588ndjfsfunsd1b.apps.googleusercontent.com",
+                    "client_type": 1,
+                    "android_info": {
+                      "package_name": "com.rawihgrading.app",
+                      "certificate_hash": "3e1eeb191f8908314d860ff20a413cae294ad04d"
+                    }
+                  },
+                  {
+                    "client_id": "629022206396-4oggnta1a8uakpmcfkc6on5fjpg9r3sb.apps.googleusercontent.com",
+                    "client_type": 3
+                  }
+                ],
+                "api_key": [
+                  {
+                    "current_key": "AIzaSyCSdDZBP4wiCpXCsdDbxI-6PXd2E0gACUA"
+                  }
+                ],
+                "services": {
+                  "appinvite_service": {
+                    "other_platform_oauth_client": [
+                      {
+                        "client_id": "629022206396-4oggnta1a8uakpmcfkc6on5fjpg9r3sb.apps.googleusercontent.com",
+                        "client_type": 3
+                      }
+                    ]
+                  }
+                }
+              }
+            ],
+            "configuration_version": "1"
+          }
+          EOF_GS
+            fi
           fi
 
           # 2. Restore debug.keystore from debug.keystore.base64 (stripping whitespace)
