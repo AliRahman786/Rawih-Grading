@@ -179,4 +179,104 @@ object ApiClient {
   }
 
   fun getAuthToken(): String? = authToken
+
+  private val pdfDownloadClient: OkHttpClient = OkHttpClient.Builder()
+    .connectTimeout(20, TimeUnit.SECONDS)
+    .readTimeout(60, TimeUnit.SECONDS)
+    .writeTimeout(30, TimeUnit.SECONDS)
+    .followRedirects(true)
+    .followSslRedirects(true)
+    .retryOnConnectionFailure(true)
+    .build()
+
+  /**
+   * Resolves a PDF download URL from either an absolute signed GCS URL or a backend-relative path.
+   * Strips any `#page=N` fragment prior to HTTP retrieval.
+   */
+  fun resolvePdfDownloadUrl(
+    bookId: String,
+    volumeNumber: Int,
+    rawPdfUrl: String?
+  ): Result<String> {
+    val cleaned = rawPdfUrl?.trim()?.substringBefore("#").orEmpty()
+    if (cleaned.startsWith("https://") || cleaned.startsWith("http://")) {
+      return Result.success(cleaned)
+    }
+    if (!isReleaseEndpointConfigured) {
+      return Result.failure(
+        IOException("Backend API URL is not configured. Open Settings to enter your server URL.")
+      )
+    }
+    val base = currentBaseUrl.trimEnd('/')
+    val relativePath = if (cleaned.isNotEmpty()) {
+      if (cleaned.startsWith("/")) cleaned else "/$cleaned"
+    } else {
+      "/api/v1/books/$bookId/volumes/$volumeNumber/stream.pdf"
+    }
+    return Result.success("$base$relativePath")
+  }
+
+  /**
+   * Downloads a PDF binary stream to [destinationFile].
+   * Attaches the backend Bearer token ONLY when requesting from the configured API host
+   * (so GCS V4 signed URLs are never broken by an extraneous Authorization header).
+   */
+  fun downloadPdfToFile(
+    downloadUrl: String,
+    destinationFile: java.io.File
+  ): Result<java.io.File> {
+    return runCatching {
+      val requestBuilder = okhttp3.Request.Builder()
+        .url(downloadUrl)
+        .get()
+        .header("Accept", "application/pdf, application/octet-stream")
+
+      val targetHost = runCatching { URI(downloadUrl).host?.lowercase() }.getOrNull()
+      val backendHost = runCatching { URI(currentBaseUrl).host?.lowercase() }.getOrNull()
+      if (!targetHost.isNullOrBlank() && targetHost == backendHost) {
+        authToken?.let { token ->
+          requestBuilder.header("Authorization", "Bearer $token")
+        }
+      }
+
+      pdfDownloadClient.newCall(requestBuilder.build()).execute().use { response ->
+        if (!response.isSuccessful) {
+          throw IOException("Failed to download PDF (HTTP ${response.code}).")
+        }
+        val body = response.body ?: throw IOException("Server returned an empty PDF response.")
+        destinationFile.parentFile?.mkdirs()
+        val tempFile = java.io.File(destinationFile.parentFile, "${destinationFile.name}.tmp")
+        body.byteStream().use { input ->
+          tempFile.outputStream().use { output ->
+            input.copyTo(output, bufferSize = 16 * 1024)
+          }
+        }
+        if (!isValidPdfFile(tempFile)) {
+          tempFile.delete()
+          throw IOException("Downloaded file is not a valid PDF document.")
+        }
+        if (destinationFile.exists()) {
+          destinationFile.delete()
+        }
+        if (!tempFile.renameTo(destinationFile)) {
+          tempFile.copyTo(destinationFile, overwrite = true)
+          tempFile.delete()
+        }
+        destinationFile
+      }
+    }
+  }
+
+  fun isValidPdfFile(file: java.io.File): Boolean {
+    if (!file.exists() || file.length() < 5L) return false
+    val header = ByteArray(5)
+    return runCatching {
+      file.inputStream().use { it.read(header) } == 5 &&
+        header[0] == '%'.code.toByte() &&
+        header[1] == 'P'.code.toByte() &&
+        header[2] == 'D'.code.toByte() &&
+        header[3] == 'F'.code.toByte() &&
+        header[4] == '-'.code.toByte()
+    }.getOrDefault(false)
+  }
 }

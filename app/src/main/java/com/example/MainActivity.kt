@@ -252,6 +252,9 @@ class MainActivity : ComponentActivity() {
                     books = uiState.books,
                     language = uiState.currentLanguage,
                     customerLibrary = uiState.customerLibrary,
+                    digitalLibraryVolumes = uiState.digitalLibraryVolumes,
+                    isDigitalLibraryLoading = uiState.isDigitalLibraryLoading,
+                    digitalLibraryError = uiState.digitalLibraryError,
                     windowDimensions = windowDimensions,
                     uploadStatusMessage = uiState.uploadStatusMessage,
                     onUploadPdfVolume = { bookId, vol, titleAr, titleEn, authorAr, authorEn, filename, pdfBytes ->
@@ -268,6 +271,9 @@ class MainActivity : ComponentActivity() {
                     },
                     onRefreshBookStatus = { bookId -> viewModel.refreshBookStatus(bookId) },
                     onRefreshCustomerLibrary = { viewModel.refreshCustomerLibrary() },
+                    onSelectDigitalLibraryVolume = { volumeItem ->
+                      viewModel.openDigitalLibraryPdf(volumeItem)
+                    },
                     onOpenPdfViewer = { bookId, vol, pg -> viewModel.openPdfPageView(bookId, vol, pg) },
                     onDismissUploadStatus = { viewModel.dismissUploadStatusMessage() }
                   )
@@ -343,11 +349,21 @@ class MainActivity : ComponentActivity() {
                 }
               }
 
-              // Modal PDF Page Viewer Dialog
+              // Modal Citation Page Text Viewer Dialog
               uiState.pdfViewerData?.let { pdfData ->
                 com.example.ui.components.PdfPageViewerDialog(
                   pdfData = pdfData,
-                  onDismiss = { viewModel.dismissPdfViewer() }
+                  onDismiss = { viewModel.dismissPdfViewer() },
+                  onOpenFacsimilePdf = { viewModel.openDigitalLibraryPdfFromPageData(pdfData) }
+                )
+              }
+
+              // Full-Screen In-App Image-Based PDF Renderer Dialog
+              uiState.activePdfDocument?.let { activeDoc ->
+                com.example.ui.components.DigitalLibraryPdfViewerDialog(
+                  document = activeDoc,
+                  language = uiState.currentLanguage,
+                  onDismiss = { viewModel.dismissDigitalLibraryPdf() }
                 )
               }
             }

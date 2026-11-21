@@ -400,13 +400,19 @@ data class GeminiStructuredEvidenceResDto(
 
 @JsonClass(generateAdapter = true)
 data class ApiCustomerVolume(
-  @param:Json(name = "volume_id") val volumeId: String,
-  @param:Json(name = "volume_number") val volumeNumber: Int,
+  @param:Json(name = "volume_id") val volumeId: String? = null,
+  @param:Json(name = "volume_number") val volumeNumber: Int = 1,
   @param:Json(name = "volume_title") val volumeTitle: String? = null,
   @param:Json(name = "total_pages") val totalPages: Int = 0,
-  @param:Json(name = "file_size_formatted") val fileSizeFormatted: String = "0 MB",
-  @param:Json(name = "pdf_available") val pdfAvailable: Boolean = false,
-  @param:Json(name = "processing_status") val processingStatus: String = "READY"
+  @param:Json(name = "file_size_bytes") val fileSizeBytes: Long? = null,
+  @param:Json(name = "file_size_formatted") val fileSizeFormatted: String? = null,
+  @param:Json(name = "pdf_sha256") val pdfSha256: String? = null,
+  @param:Json(name = "original_filename") val originalFilename: String? = null,
+  @param:Json(name = "gcs_object_name") val gcsObjectName: String? = null,
+  @param:Json(name = "pdf_url") val pdfUrl: String? = null,
+  @param:Json(name = "has_pdf") val hasPdf: Boolean? = null,
+  @param:Json(name = "pdf_available") val pdfAvailable: Boolean? = null,
+  @param:Json(name = "processing_status") val processingStatus: String = "STORED_IN_LIBRARY"
 )
 
 @JsonClass(generateAdapter = true)
@@ -418,8 +424,11 @@ data class ApiCustomerBook(
   @param:Json(name = "author_english") val authorEnglish: String = "",
   @param:Json(name = "death_year_hijri") val deathYearHijri: Int? = null,
   @param:Json(name = "total_volumes") val totalVolumes: Int = 1,
-  @param:Json(name = "available_pdf_volumes_count") val availablePdfVolumesCount: Int = 0,
+  @param:Json(name = "available_pdf_volumes_count") val availablePdfVolumesCount: Int? = null,
+  @param:Json(name = "available_volumes") val availableVolumes: List<ApiCustomerVolume> = emptyList(),
   @param:Json(name = "volumes") val volumes: List<ApiCustomerVolume> = emptyList(),
+  @param:Json(name = "has_pdf_copies") val hasPdfCopies: Boolean = true,
+  @param:Json(name = "description") val description: String? = null,
   @param:Json(name = "description_english") val descriptionEnglish: String? = null
 )
 

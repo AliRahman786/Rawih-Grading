@@ -37,7 +37,11 @@ data class MainUiState(
   val apiBaseUrl: String = RawihRepository.apiBaseUrl.value,
   val pdfViewerData: PdfPageViewerData? = null,
   val uploadStatusMessage: String? = null,
-  val customerLibrary: List<CustomerLibraryBook> = emptyList()
+  val customerLibrary: List<CustomerLibraryBook> = emptyList(),
+  val digitalLibraryVolumes: List<DigitalLibraryVolumeItem> = emptyList(),
+  val isDigitalLibraryLoading: Boolean = false,
+  val digitalLibraryError: String? = null,
+  val activePdfDocument: ActivePdfDocument? = null
 )
 
 class MainViewModel : ViewModel() {
@@ -138,6 +142,30 @@ class MainViewModel : ViewModel() {
         _uiState.update { it.copy(customerLibrary = library) }
       }
     }
+
+    viewModelScope.launch {
+      RawihRepository.digitalLibraryVolumes.collect { volumes ->
+        _uiState.update { it.copy(digitalLibraryVolumes = volumes) }
+      }
+    }
+
+    viewModelScope.launch {
+      RawihRepository.isDigitalLibraryLoading.collect { loading ->
+        _uiState.update { it.copy(isDigitalLibraryLoading = loading) }
+      }
+    }
+
+    viewModelScope.launch {
+      RawihRepository.digitalLibraryError.collect { err ->
+        _uiState.update { it.copy(digitalLibraryError = err) }
+      }
+    }
+
+    viewModelScope.launch {
+      RawihRepository.activePdfDocument.collect { doc ->
+        _uiState.update { it.copy(activePdfDocument = doc) }
+      }
+    }
   }
 
   fun setTab(tab: NavDestination) {
@@ -224,6 +252,43 @@ class MainViewModel : ViewModel() {
 
   fun dismissPdfViewer() {
     RawihRepository.dismissPdfViewer()
+  }
+
+  fun openDigitalLibraryPdf(item: DigitalLibraryVolumeItem, startPage: Int = 1) {
+    RawihRepository.openDigitalLibraryPdf(
+      ActivePdfDocument(
+        bookId = item.bookId,
+        bookTitleArabic = item.titleArabic,
+        bookTitleEnglish = item.titleEnglish,
+        authorArabic = item.authorArabic,
+        authorEnglish = item.authorEnglish,
+        volumeNumber = item.volumeNumber,
+        volumeTitle = item.volumeTitle,
+        totalPagesHint = item.totalPages,
+        initialPageNumber = startPage.coerceAtLeast(1),
+        pdfUrl = item.pdfUrl,
+        originalFilename = item.originalFilename
+      )
+    )
+  }
+
+  fun openDigitalLibraryPdfFromPageData(pdfData: PdfPageViewerData) {
+    RawihRepository.dismissPdfViewer()
+    RawihRepository.openDigitalLibraryPdf(
+      ActivePdfDocument(
+        bookId = pdfData.bookId,
+        bookTitleArabic = pdfData.bookTitleArabic,
+        bookTitleEnglish = pdfData.bookTitleEnglish,
+        volumeNumber = pdfData.volumeNumber,
+        volumeTitle = "Volume ${pdfData.volumeNumber}",
+        initialPageNumber = pdfData.pdfPageNumber.coerceAtLeast(1),
+        pdfUrl = pdfData.pdfPageUrl
+      )
+    )
+  }
+
+  fun dismissDigitalLibraryPdf() {
+    RawihRepository.dismissDigitalLibraryPdf()
   }
 
   fun refreshBookStatus(bookId: String) {

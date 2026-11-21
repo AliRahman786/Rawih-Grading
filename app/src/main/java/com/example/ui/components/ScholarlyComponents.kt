@@ -525,7 +525,8 @@ fun AiResultDisplayCard(
 @Composable
 fun PdfPageViewerDialog(
   pdfData: com.example.model.PdfPageViewerData,
-  onDismiss: () -> Unit
+  onDismiss: () -> Unit,
+  onOpenFacsimilePdf: (() -> Unit)? = null
 ) {
   AlertDialog(
     onDismissRequest = onDismiss,
@@ -633,6 +634,18 @@ fun PdfPageViewerDialog(
         )
       }
     },
+    dismissButton = if (onOpenFacsimilePdf != null) {
+      {
+        OutlinedButton(
+          onClick = onOpenFacsimilePdf,
+          modifier = Modifier.testTag("btn_open_facsimile_pdf_from_citation")
+        ) {
+          Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
+          Spacer(modifier = Modifier.width(6.dp))
+          Text("Open Facsimile PDF")
+        }
+      }
+    } else null,
     confirmButton = {
       Button(
         onClick = onDismiss,

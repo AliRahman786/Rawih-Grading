@@ -73,6 +73,18 @@ object RawihRepository {
   private val _customerLibrary = MutableStateFlow<List<CustomerLibraryBook>>(emptyList())
   val customerLibrary: StateFlow<List<CustomerLibraryBook>> = _customerLibrary.asStateFlow()
 
+  private val _digitalLibraryVolumes = MutableStateFlow<List<DigitalLibraryVolumeItem>>(emptyList())
+  val digitalLibraryVolumes: StateFlow<List<DigitalLibraryVolumeItem>> = _digitalLibraryVolumes.asStateFlow()
+
+  private val _isDigitalLibraryLoading = MutableStateFlow(false)
+  val isDigitalLibraryLoading: StateFlow<Boolean> = _isDigitalLibraryLoading.asStateFlow()
+
+  private val _digitalLibraryError = MutableStateFlow<String?>(null)
+  val digitalLibraryError: StateFlow<String?> = _digitalLibraryError.asStateFlow()
+
+  private val _activePdfDocument = MutableStateFlow<ActivePdfDocument?>(null)
+  val activePdfDocument: StateFlow<ActivePdfDocument?> = _activePdfDocument.asStateFlow()
+
   init {
     ApiClient.onUnauthorizedCallback = {
       _userProfile.update {
@@ -218,14 +230,61 @@ object RawihRepository {
   fun resetStateForTesting(
     books: List<IslamicBook> = emptyList(),
     narrators: List<Narrator> = emptyList(),
-    history: List<SearchHistoryItem> = emptyList()
+    history: List<SearchHistoryItem> = emptyList(),
+    customerLibrary: List<CustomerLibraryBook> = emptyList()
   ) {
     _books.value = books
     _narrators.value = narrators
     _searchHistory.value = history
+    _customerLibrary.value = customerLibrary
+    _digitalLibraryVolumes.value = flattenDigitalLibraryVolumes(customerLibrary)
+    _isDigitalLibraryLoading.value = false
+    _digitalLibraryError.value = null
+    _activePdfDocument.value = null
     _networkError.value = null
     _isLoading.value = false
     recalculateLibraryStats()
+  }
+
+  internal fun formatFileSize(bytes: Long?): String {
+    if (bytes == null || bytes <= 0L) return "PDF"
+    val kb = bytes / 1024.0
+    val mb = kb / 1024.0
+    return when {
+      mb >= 1.0 -> String.format(java.util.Locale.US, "%.1f MB", mb)
+      kb >= 1.0 -> String.format(java.util.Locale.US, "%.0f KB", kb)
+      else -> "$bytes B"
+    }
+  }
+
+  internal fun flattenDigitalLibraryVolumes(
+    books: List<CustomerLibraryBook>
+  ): List<DigitalLibraryVolumeItem> {
+    return books.flatMap { book ->
+      book.volumes
+        .filter { it.pdfAvailable }
+        .sortedBy { it.volumeNumber }
+        .map { vol ->
+          DigitalLibraryVolumeItem(
+            id = "${book.bookId}_vol_${vol.volumeNumber}",
+            bookId = book.bookId,
+            titleArabic = book.titleArabic,
+            titleEnglish = book.titleEnglish,
+            authorArabic = book.authorArabic,
+            authorEnglish = book.authorEnglish,
+            deathYearHijri = book.deathYearHijri,
+            volumeNumber = vol.volumeNumber,
+            volumeTitle = vol.volumeTitle,
+            totalPages = vol.totalPages,
+            fileSizeFormatted = vol.fileSizeFormatted,
+            fileSizeBytes = vol.fileSizeBytes,
+            originalFilename = vol.originalFilename,
+            pdfUrl = vol.pdfUrl,
+            pdfAvailable = vol.pdfAvailable,
+            processingStatus = vol.processingStatus
+          )
+        }
+    }
   }
 
   // -------------------------------------------------------------
@@ -589,11 +648,33 @@ object RawihRepository {
 
   suspend fun fetchCustomerLibrary(): Result<List<CustomerLibraryBook>> = withContext(Dispatchers.IO) {
     _isLoading.value = true
+    _isDigitalLibraryLoading.value = true
+    _digitalLibraryError.value = null
     _networkError.value = null
     try {
       val response = ApiClient.service.getCustomerLibrary()
       if (response.isSuccessful) {
         val list = response.body().orEmpty().map { b ->
+          val rawVolumes = b.availableVolumes.ifEmpty { b.volumes }
+          val mappedVolumes = rawVolumes.map { v ->
+            val hasPdfCopy = v.hasPdf ?: v.pdfAvailable ?: !v.pdfUrl.isNullOrBlank()
+            val formattedSize = v.fileSizeFormatted?.takeIf { it.isNotBlank() }
+              ?: formatFileSize(v.fileSizeBytes)
+            CustomerLibraryBookVolume(
+              volumeId = v.volumeId ?: "${b.bookId}_vol_${v.volumeNumber}",
+              volumeNumber = v.volumeNumber,
+              volumeTitle = v.volumeTitle?.takeIf { it.isNotBlank() } ?: "Volume ${v.volumeNumber}",
+              totalPages = v.totalPages,
+              fileSizeFormatted = formattedSize,
+              pdfAvailable = hasPdfCopy,
+              processingStatus = v.processingStatus,
+              fileSizeBytes = v.fileSizeBytes,
+              pdfUrl = v.pdfUrl,
+              originalFilename = v.originalFilename,
+              pdfSha256 = v.pdfSha256
+            )
+          }
+          val pdfCount = b.availablePdfVolumesCount ?: mappedVolumes.count { it.pdfAvailable }
           CustomerLibraryBook(
             bookId = b.bookId,
             titleArabic = b.titleArabic,
@@ -601,35 +682,29 @@ object RawihRepository {
             authorArabic = b.authorArabic,
             authorEnglish = b.authorEnglish,
             deathYearHijri = b.deathYearHijri ?: 0,
-            totalVolumes = b.totalVolumes,
-            availablePdfVolumesCount = b.availablePdfVolumesCount,
-            volumes = b.volumes.map { v ->
-              CustomerLibraryBookVolume(
-                volumeId = v.volumeId,
-                volumeNumber = v.volumeNumber,
-                volumeTitle = v.volumeTitle ?: "Volume ${v.volumeNumber}",
-                totalPages = v.totalPages,
-                fileSizeFormatted = v.fileSizeFormatted,
-                pdfAvailable = v.pdfAvailable,
-                processingStatus = v.processingStatus
-              )
-            },
-            descriptionEnglish = b.descriptionEnglish ?: ""
+            totalVolumes = b.totalVolumes.coerceAtLeast(mappedVolumes.size.coerceAtLeast(1)),
+            availablePdfVolumesCount = pdfCount,
+            volumes = mappedVolumes,
+            descriptionEnglish = b.descriptionEnglish ?: b.description ?: ""
           )
         }
         _customerLibrary.value = list
+        _digitalLibraryVolumes.value = flattenDigitalLibraryVolumes(list)
         Result.success(list)
       } else {
         val msg = formatHttpError(response.code(), "Loading customer reading library")
+        _digitalLibraryError.value = msg
         _networkError.value = msg
         Result.failure(Exception(msg))
       }
     } catch (e: Exception) {
       val msg = formatNetworkException(e, "Loading customer reading library")
+      _digitalLibraryError.value = msg
       _networkError.value = msg
       Result.failure(e)
     } finally {
       _isLoading.value = false
+      _isDigitalLibraryLoading.value = false
     }
   }
 
@@ -914,6 +989,63 @@ object RawihRepository {
 
   fun dismissPdfViewer() {
     _pdfViewerData.value = null
+  }
+
+  fun openDigitalLibraryPdf(document: ActivePdfDocument) {
+    _activePdfDocument.value = document
+  }
+
+  fun dismissDigitalLibraryPdf() {
+    _activePdfDocument.value = null
+  }
+
+  /**
+   * Downloads an image-based PDF volume from GCS signed URL or backend stream endpoint into
+   * the app's private cache directory for rendering with [android.graphics.pdf.PdfRenderer].
+   */
+  suspend fun downloadDigitalLibraryPdf(
+    cacheDir: java.io.File,
+    document: ActivePdfDocument,
+    forceRefresh: Boolean = false
+  ): Result<java.io.File> = withContext(Dispatchers.IO) {
+    val safeBookId = document.bookId.replace(Regex("[^A-Za-z0-9._-]"), "_")
+    val pdfCacheDir = java.io.File(cacheDir, "digital_library_pdfs")
+    val targetFile = java.io.File(pdfCacheDir, "${safeBookId}_vol_${document.volumeNumber}.pdf")
+
+    if (!forceRefresh && ApiClient.isValidPdfFile(targetFile)) {
+      return@withContext Result.success(targetFile)
+    }
+
+    val urlResult = ApiClient.resolvePdfDownloadUrl(
+      bookId = document.bookId,
+      volumeNumber = document.volumeNumber,
+      rawPdfUrl = document.pdfUrl
+    )
+    val resolvedUrl = urlResult.getOrElse { err ->
+      return@withContext Result.failure(err)
+    }
+
+    val downloadResult = ApiClient.downloadPdfToFile(resolvedUrl, targetFile)
+    if (downloadResult.isSuccess) {
+      return@withContext downloadResult
+    }
+
+    // Fallback: if a signed URL expired, retry via backend stream endpoint
+    if (!document.pdfUrl.isNullOrBlank() && document.pdfUrl.startsWith("http")) {
+      val fallbackUrl = ApiClient.resolvePdfDownloadUrl(
+        bookId = document.bookId,
+        volumeNumber = document.volumeNumber,
+        rawPdfUrl = null
+      ).getOrNull()
+      if (fallbackUrl != null && fallbackUrl != resolvedUrl) {
+        val fallbackResult = ApiClient.downloadPdfToFile(fallbackUrl, targetFile)
+        if (fallbackResult.isSuccess) {
+          return@withContext fallbackResult
+        }
+      }
+    }
+
+    downloadResult
   }
 
   fun getNarratorById(id: String): Narrator? {

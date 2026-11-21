@@ -1,3 +1,26 @@
 <resources>
     <string name="app_name">RawihGrading</string>
+    <string name="digital_library_title">Digital Reading Library</string>
+    <string name="digital_library_title_ar">مكتبة القراءة الرقمية</string>
+    <string name="digital_library_subtitle">Browse uploaded image-based PDF volumes for direct facsimile reading. Strictly separate from EPUB search indexing.</string>
+    <string name="digital_library_subtitle_ar">تصفح المجلدات المصورة (PDF) للقراءة المباشرة، مفصولة تماماً عن محرك بحث EPUB.</string>
+    <string name="digital_library_search_hint">Search PDF volumes by book, author, or volume…</string>
+    <string name="digital_library_search_hint_ar">ابحث في المجلدات بالعنوان أو المؤلف أو رقم الجزء…</string>
+    <string name="digital_library_empty_title">No PDF Volumes Available</string>
+    <string name="digital_library_empty_title_ar">لا توجد مجلدات PDF متوفرة حالياً</string>
+    <string name="digital_library_empty_message">Uploaded image-based PDF volumes from the backend will appear here in a grid ready for in-app reading.</string>
+    <string name="digital_library_empty_message_ar">ستظهر هنا المجلدات المصورة المرفوعة من الخادم جاهزة للقراءة داخل التطبيق.</string>
+    <string name="digital_library_read_pdf">Read PDF</string>
+    <string name="digital_library_read_pdf_ar">قراءة المجلد</string>
+    <string name="digital_library_refresh">Refresh Library</string>
+    <string name="pdf_viewer_loading">Loading facsimile PDF…</string>
+    <string name="pdf_viewer_loading_ar">جاري تحميل ملف PDF المصور…</string>
+    <string name="pdf_viewer_close">Close PDF Viewer</string>
+    <string name="pdf_viewer_prev_page">Previous Page</string>
+    <string name="pdf_viewer_next_page">Next Page</string>
+    <string name="pdf_viewer_zoom_in">Zoom In</string>
+    <string name="pdf_viewer_zoom_out">Zoom Out</string>
+    <string name="pdf_viewer_zoom_reset">Reset Zoom</string>
+    <string name="pdf_viewer_retry">Retry Download</string>
+    <string name="pdf_viewer_open_original">Open Facsimile PDF</string>
 </resources>

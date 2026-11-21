@@ -28,6 +28,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.model.CustomerLibraryBook
+import com.example.model.DigitalLibraryVolumeItem
 import com.example.model.IslamicBook
 import com.example.model.Language
 import com.example.ui.theme.CriticismCrimson
@@ -43,6 +44,9 @@ fun BookLibraryScreen(
   books: List<IslamicBook>,
   language: Language,
   customerLibrary: List<CustomerLibraryBook> = emptyList(),
+  digitalLibraryVolumes: List<DigitalLibraryVolumeItem> = emptyList(),
+  isDigitalLibraryLoading: Boolean = false,
+  digitalLibraryError: String? = null,
   windowDimensions: WindowDimensions = WindowDimensions(WindowWidthSizeClass.COMPACT, 400.dp, false),
   uploadStatusMessage: String? = null,
   onUploadPdfVolume: (
@@ -57,6 +61,7 @@ fun BookLibraryScreen(
   ) -> Unit = { _, _, _, _, _, _, _, _ -> },
   onRefreshBookStatus: (String) -> Unit = {},
   onRefreshCustomerLibrary: () -> Unit = {},
+  onSelectDigitalLibraryVolume: (DigitalLibraryVolumeItem) -> Unit = {},
   onOpenPdfViewer: (String, Int, Int) -> Unit = { _, _, _ -> },
   onDismissUploadStatus: () -> Unit = {}
 ) {
@@ -133,12 +138,14 @@ fun BookLibraryScreen(
     }
 
     if (selectedTab == 0) {
-      CustomerLibraryScreen(
-        books = customerLibrary,
+      DigitalLibraryScreen(
+        volumes = digitalLibraryVolumes,
         language = language,
         windowDimensions = windowDimensions,
-        onRefresh = onRefreshCustomerLibrary,
-        onOpenPdfVolume = onOpenPdfViewer
+        isLoading = isDigitalLibraryLoading,
+        errorMessage = digitalLibraryError,
+        onFetchVolumes = onRefreshCustomerLibrary,
+        onSelectVolume = onSelectDigitalLibraryVolume
       )
     } else {
       LazyColumn(

@@ -62,7 +62,11 @@ data class CustomerLibraryBookVolume(
   val totalPages: Int,
   val fileSizeFormatted: String,
   val pdfAvailable: Boolean,
-  val processingStatus: String
+  val processingStatus: String,
+  val fileSizeBytes: Long? = null,
+  val pdfUrl: String? = null,
+  val originalFilename: String? = null,
+  val pdfSha256: String? = null
 )
 
 data class CustomerLibraryBook(
@@ -76,6 +80,39 @@ data class CustomerLibraryBook(
   val availablePdfVolumesCount: Int,
   val volumes: List<CustomerLibraryBookVolume> = emptyList(),
   val descriptionEnglish: String = ""
+)
+
+data class DigitalLibraryVolumeItem(
+  val id: String,
+  val bookId: String,
+  val titleArabic: String,
+  val titleEnglish: String,
+  val authorArabic: String,
+  val authorEnglish: String,
+  val deathYearHijri: Int,
+  val volumeNumber: Int,
+  val volumeTitle: String,
+  val totalPages: Int,
+  val fileSizeFormatted: String,
+  val fileSizeBytes: Long? = null,
+  val originalFilename: String? = null,
+  val pdfUrl: String? = null,
+  val pdfAvailable: Boolean = true,
+  val processingStatus: String = "STORED_IN_LIBRARY"
+)
+
+data class ActivePdfDocument(
+  val bookId: String,
+  val bookTitleArabic: String,
+  val bookTitleEnglish: String,
+  val authorArabic: String = "",
+  val authorEnglish: String = "",
+  val volumeNumber: Int,
+  val volumeTitle: String = "Volume $volumeNumber",
+  val totalPagesHint: Int = 0,
+  val initialPageNumber: Int = 1,
+  val pdfUrl: String? = null,
+  val originalFilename: String? = null
 )
 
 data class CitationResolution(
