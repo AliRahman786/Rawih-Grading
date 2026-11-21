@@ -824,6 +824,132 @@ object RawihRepository {
     }
   }
 
+  suspend fun uploadEpubForSearch(
+    bookId: String,
+    volumeNumber: Int,
+    titleArabic: String,
+    titleEnglish: String,
+    authorArabic: String,
+    authorEnglish: String,
+    filename: String,
+    epubBytes: ByteArray
+  ): Result<ApiEpubUploadResponse> {
+    if (epubBytes.isEmpty()) {
+      val msg = "Selected EPUB file is empty."
+      _networkError.value = msg
+      return Result.failure(IllegalArgumentException(msg))
+    }
+    return withContext(Dispatchers.IO) {
+      _isLoading.value = true
+      _networkError.value = null
+      try {
+        val textMediaType = "text/plain".toMediaTypeOrNull()
+        val epubMediaType = "application/epub+zip".toMediaTypeOrNull()
+        val lower = filename.lowercase()
+        val safeFilename = if (lower.endsWith(".epub") || lower.endsWith(".zip")) filename else "$filename.epub"
+
+        val bookIdBody = bookId.trim().takeIf { it.isNotEmpty() }?.toRequestBody(textMediaType)
+        val volumeBody = volumeNumber.coerceAtLeast(1).toString().toRequestBody(textMediaType)
+        val titleArBody = titleArabic.trim().toRequestBody(textMediaType)
+        val titleEnBody = titleEnglish.trim().toRequestBody(textMediaType)
+        val authorArBody = authorArabic.trim().toRequestBody(textMediaType)
+        val authorEnBody = authorEnglish.trim().toRequestBody(textMediaType)
+
+        val fileRequestBody = epubBytes.toRequestBody(epubMediaType)
+        val filePart = MultipartBody.Part.createFormData("file", safeFilename, fileRequestBody)
+
+        val response = ApiClient.service.uploadBookEpub(
+          bookId = bookIdBody,
+          volumeNumber = volumeBody,
+          titleArabic = titleArBody,
+          titleEnglish = titleEnBody,
+          authorArabic = authorArBody,
+          authorEnglish = authorEnBody,
+          file = filePart
+        )
+
+        if (response.isSuccessful && response.body() != null) {
+          val uploadDto = response.body()!!
+          fetchBooksFromApi()
+          fetchNarratorsFromApi()
+          Result.success(uploadDto)
+        } else {
+          val msg = formatHttpError(response.code(), "Uploading Search EPUB")
+          _networkError.value = msg
+          Result.failure(Exception(msg))
+        }
+      } catch (e: Exception) {
+        val msg = formatNetworkException(e, "Uploading Search EPUB")
+        _networkError.value = msg
+        Result.failure(e)
+      } finally {
+        _isLoading.value = false
+      }
+    }
+  }
+
+  suspend fun uploadLibraryPdfVolume(
+    bookId: String,
+    volumeNumber: Int,
+    titleArabic: String,
+    titleEnglish: String,
+    authorArabic: String,
+    authorEnglish: String,
+    filename: String,
+    pdfBytes: ByteArray
+  ): Result<ApiBookVolume> {
+    if (pdfBytes.isEmpty()) {
+      val msg = "Selected PDF file is empty."
+      _networkError.value = msg
+      return Result.failure(IllegalArgumentException(msg))
+    }
+    return withContext(Dispatchers.IO) {
+      _isLoading.value = true
+      _networkError.value = null
+      try {
+        val textMediaType = "text/plain".toMediaTypeOrNull()
+        val pdfMediaType = "application/pdf".toMediaTypeOrNull()
+        val safeFilename = if (filename.lowercase().endsWith(".pdf")) filename else "$filename.pdf"
+
+        val bookIdBody = bookId.trim().takeIf { it.isNotEmpty() }?.toRequestBody(textMediaType)
+        val volumeBody = volumeNumber.coerceAtLeast(1).toString().toRequestBody(textMediaType)
+        val titleArBody = titleArabic.trim().toRequestBody(textMediaType)
+        val titleEnBody = titleEnglish.trim().toRequestBody(textMediaType)
+        val authorArBody = authorArabic.trim().toRequestBody(textMediaType)
+        val authorEnBody = authorEnglish.trim().toRequestBody(textMediaType)
+
+        val fileRequestBody = pdfBytes.toRequestBody(pdfMediaType)
+        val filePart = MultipartBody.Part.createFormData("file", safeFilename, fileRequestBody)
+
+        val response = ApiClient.service.uploadCustomerLibraryPdf(
+          bookId = bookIdBody,
+          volumeNumber = volumeBody,
+          titleArabic = titleArBody,
+          titleEnglish = titleEnBody,
+          authorArabic = authorArBody,
+          authorEnglish = authorEnBody,
+          file = filePart
+        )
+
+        if (response.isSuccessful && response.body() != null) {
+          val volDto = response.body()!!
+          fetchCustomerLibrary()
+          Result.success(volDto)
+        } else {
+          val msg = formatHttpError(response.code(), "Uploading Customer Library PDF")
+          _networkError.value = msg
+          Result.failure(Exception(msg))
+        }
+      } catch (e: Exception) {
+        val msg = formatNetworkException(e, "Uploading Customer Library PDF")
+        _networkError.value = msg
+        Result.failure(e)
+      } finally {
+        _isLoading.value = false
+      }
+    }
+  }
+
   // -------------------------------------------------------------
   // Bookmarks Network Operations
   // -------------------------------------------------------------

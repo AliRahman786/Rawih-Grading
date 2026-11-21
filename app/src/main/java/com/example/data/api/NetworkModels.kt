@@ -168,6 +168,31 @@ data class ApiPdfUploadResponse(
 )
 
 @JsonClass(generateAdapter = true)
+data class ApiEpubUploadResponse(
+  @param:Json(name = "book_id") val bookId: String,
+  @param:Json(name = "volume_id") val volumeId: String,
+  @param:Json(name = "volume_number") val volumeNumber: Int = 1,
+  @param:Json(name = "title_arabic") val titleArabic: String = "",
+  @param:Json(name = "title_english") val titleEnglish: String = "",
+  @param:Json(name = "author_arabic") val authorArabic: String = "",
+  @param:Json(name = "author_english") val authorEnglish: String = "",
+  @param:Json(name = "total_pages_indexed") val totalPagesIndexed: Int = 0,
+  @param:Json(name = "chapters_indexed") val chaptersIndexed: Int = 0,
+  @param:Json(name = "narrators_matched") val narratorsMatched: Int = 0,
+  @param:Json(name = "statements_extracted") val statementsExtracted: Int = 0,
+  @param:Json(name = "citations_recorded") val citationsRecorded: Int = 0,
+  @param:Json(name = "epub_storage_uri") val epubStorageUri: String? = null,
+  @param:Json(name = "epub_gcs_bucket_name") val epubGcsBucketName: String? = null,
+  @param:Json(name = "epub_gcs_object_name") val epubGcsObjectName: String? = null,
+  @param:Json(name = "epub_sha256") val epubSha256: String? = null,
+  @param:Json(name = "epub_file_size_bytes") val epubFileSizeBytes: Long? = null,
+  @param:Json(name = "epub_original_filename") val epubOriginalFilename: String? = null,
+  @param:Json(name = "storage_backend") val storageBackend: String? = null,
+  @param:Json(name = "status") val status: String = "INDEXED",
+  @param:Json(name = "message") val message: String = ""
+)
+
+@JsonClass(generateAdapter = true)
 data class ApiBookStatusResponse(
   @param:Json(name = "book_id") val bookId: String,
   @param:Json(name = "title_arabic") val titleArabic: String,

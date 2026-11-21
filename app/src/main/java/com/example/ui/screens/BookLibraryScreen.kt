@@ -59,6 +59,26 @@ fun BookLibraryScreen(
     filename: String,
     pdfBytes: ByteArray
   ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+  onUploadEpubForSearch: (
+    bookId: String,
+    volumeNumber: Int,
+    titleArabic: String,
+    titleEnglish: String,
+    authorArabic: String,
+    authorEnglish: String,
+    filename: String,
+    epubBytes: ByteArray
+  ) -> Unit = { _, _, _, _, _, _, _, _ -> },
+  onUploadLibraryPdfVolume: (
+    bookId: String,
+    volumeNumber: Int,
+    titleArabic: String,
+    titleEnglish: String,
+    authorArabic: String,
+    authorEnglish: String,
+    filename: String,
+    pdfBytes: ByteArray
+  ) -> Unit = { _, _, _, _, _, _, _, _ -> },
   onRefreshBookStatus: (String) -> Unit = {},
   onRefreshCustomerLibrary: () -> Unit = {},
   onSelectDigitalLibraryVolume: (DigitalLibraryVolumeItem) -> Unit = {},
@@ -68,6 +88,7 @@ fun BookLibraryScreen(
   var selectedTab by remember { mutableIntStateOf(0) }
   val context = LocalContext.current
   var showUploadForm by remember { mutableStateOf(false) }
+  var uploadMode by remember { mutableStateOf("EPUB_SEARCH") } // "EPUB_SEARCH" or "LIBRARY_PDF"
   var bookIdInput by remember { mutableStateOf("tahdhib_al_kamal") }
   var volumeInput by remember { mutableStateOf("1") }
   var titleArabicInput by remember { mutableStateOf("تهذيب الكمال في أسماء الرجال") }
@@ -75,18 +96,19 @@ fun BookLibraryScreen(
   var authorArabicInput by remember { mutableStateOf("جمال الدين المزي") }
   var authorEnglishInput by remember { mutableStateOf("Jamal al-Din al-Mizzi") }
   var selectedFilename by remember { mutableStateOf<String?>(null) }
-  var selectedPdfBytes by remember { mutableStateOf<ByteArray?>(null) }
+  var selectedFileBytes by remember { mutableStateOf<ByteArray?>(null) }
 
-  val pdfPickerLauncher = rememberLauncherForActivityResult(
-    contract = ActivityResultContracts.GetContent()
+  val filePickerLauncher = rememberLauncherForActivityResult(
+    contract = ActivityResultContracts.OpenDocument()
   ) { uri: Uri? ->
     if (uri != null) {
+      val fallbackExt = if (uploadMode == "EPUB_SEARCH") "book.epub" else "volume.pdf"
       val resolvedName = runCatching {
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
           val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
           if (nameIdx >= 0 && cursor.moveToFirst()) cursor.getString(nameIdx) else null
         }
-      }.getOrNull() ?: "volume.pdf"
+      }.getOrNull() ?: fallbackExt
 
       val bytes = runCatching {
         context.contentResolver.openInputStream(uri)?.use { it.readBytes() }
@@ -94,7 +116,7 @@ fun BookLibraryScreen(
 
       if (bytes != null && bytes.isNotEmpty()) {
         selectedFilename = resolvedName
-        selectedPdfBytes = bytes
+        selectedFileBytes = bytes
       }
     }
   }
@@ -264,7 +286,7 @@ fun BookLibraryScreen(
             ) {
               Icon(Icons.Default.CloudUpload, contentDescription = null, tint = ElegantGold)
               Text(
-                text = if (language == Language.ARABIC) "رفع مصدر PDF (للمشرفين)" else "Curator PDF Upload (GCS + PostgreSQL)",
+                text = if (language == Language.ARABIC) "رفع الكتب (EPUB للبحث / PDF للقراءة)" else "Admin Book Upload (EPUB / PDF)",
                 style = MaterialTheme.typography.titleSmall,
                 fontWeight = FontWeight.Bold,
                 color = MaterialTheme.colorScheme.onSurface
@@ -272,16 +294,82 @@ fun BookLibraryScreen(
             }
             TextButton(
               onClick = { showUploadForm = !showUploadForm },
-              modifier = Modifier.testTag("toggle_admin_upload_btn")
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("toggle_admin_upload_btn")
             ) {
               Text(
-                text = if (showUploadForm) "Hide" else "Upload PDF",
+                text = if (showUploadForm) "Hide" else "Upload Book",
                 color = ElegantGold
               )
             }
           }
 
           if (showUploadForm) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("admin_upload_mode_toggle"),
+              horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+              FilterChip(
+                selected = uploadMode == "EPUB_SEARCH",
+                onClick = {
+                  if (uploadMode != "EPUB_SEARCH") {
+                    uploadMode = "EPUB_SEARCH"
+                    selectedFilename = null
+                    selectedFileBytes = null
+                  }
+                },
+                label = {
+                  Text(
+                    if (language == Language.ARABIC) "EPUB للبحث (.epub)" else "Search EPUB (.epub)",
+                    fontWeight = FontWeight.SemiBold
+                  )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = ElegantGold.copy(alpha = 0.22f),
+                  selectedLabelColor = ElegantGold
+                ),
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("upload_mode_epub_chip")
+              )
+              FilterChip(
+                selected = uploadMode == "LIBRARY_PDF",
+                onClick = {
+                  if (uploadMode != "LIBRARY_PDF") {
+                    uploadMode = "LIBRARY_PDF"
+                    selectedFilename = null
+                    selectedFileBytes = null
+                  }
+                },
+                label = {
+                  Text(
+                    if (language == Language.ARABIC) "PDF للقراءة (.pdf)" else "Reading PDF (.pdf)",
+                    fontWeight = FontWeight.SemiBold
+                  )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                  selectedContainerColor = ElegantGold.copy(alpha = 0.22f),
+                  selectedLabelColor = ElegantGold
+                ),
+                modifier = Modifier
+                  .weight(1f)
+                  .testTag("upload_mode_pdf_chip")
+              )
+            }
+
+            Text(
+              text = if (uploadMode == "EPUB_SEARCH") {
+                "Search Index EPUB: extracts Arabic passages and printed page numbers for narrator research."
+              } else {
+                "Customer Library PDF: stores facsimile PDF for digital reading only (never OCR-indexed)."
+              },
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
               OutlinedTextField(
                 value = bookIdInput,
@@ -338,37 +426,65 @@ fun BookLibraryScreen(
               verticalAlignment = Alignment.CenterVertically
             ) {
               OutlinedButton(
-                onClick = { pdfPickerLauncher.launch("application/pdf") },
-                modifier = Modifier.weight(1f).testTag("select_pdf_file_btn")
+                onClick = {
+                  val mimeTypes = if (uploadMode == "EPUB_SEARCH") {
+                    arrayOf("application/epub+zip", "application/zip", "application/octet-stream", "*/*")
+                  } else {
+                    arrayOf("application/pdf")
+                  }
+                  filePickerLauncher.launch(mimeTypes)
+                },
+                modifier = Modifier
+                  .weight(1f)
+                  .minimumInteractiveComponentSize()
+                  .testTag("select_pdf_file_btn")
               ) {
                 Icon(Icons.Default.PictureAsPdf, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
-                Text(selectedFilename ?: "Select PDF File")
+                Text(
+                  selectedFilename ?: if (uploadMode == "EPUB_SEARCH") "Select EPUB File" else "Select PDF File"
+                )
               }
 
               Button(
                 onClick = {
-                  val bytes = selectedPdfBytes
-                  val fname = selectedFilename ?: "volume.pdf"
+                  val bytes = selectedFileBytes
                   val volNum = volumeInput.toIntOrNull() ?: 1
                   if (bytes != null && bytes.isNotEmpty()) {
-                    onUploadPdfVolume(
-                      bookIdInput,
-                      volNum,
-                      titleArabicInput,
-                      titleEnglishInput,
-                      authorArabicInput,
-                      authorEnglishInput,
-                      fname,
-                      bytes
-                    )
+                    if (uploadMode == "EPUB_SEARCH") {
+                      val fname = selectedFilename ?: "book.epub"
+                      onUploadEpubForSearch(
+                        bookIdInput,
+                        volNum,
+                        titleArabicInput,
+                        titleEnglishInput,
+                        authorArabicInput,
+                        authorEnglishInput,
+                        fname,
+                        bytes
+                      )
+                    } else {
+                      val fname = selectedFilename ?: "volume.pdf"
+                      onUploadLibraryPdfVolume(
+                        bookIdInput,
+                        volNum,
+                        titleArabicInput,
+                        titleEnglishInput,
+                        authorArabicInput,
+                        authorEnglishInput,
+                        fname,
+                        bytes
+                      )
+                    }
                   }
                 },
-                enabled = selectedPdfBytes != null && bookIdInput.isNotBlank() && titleArabicInput.isNotBlank(),
+                enabled = selectedFileBytes != null && titleArabicInput.isNotBlank() && titleEnglishInput.isNotBlank(),
                 colors = ButtonDefaults.buttonColors(containerColor = ElegantGold, contentColor = Color.Black),
-                modifier = Modifier.testTag("submit_pdf_upload_btn")
+                modifier = Modifier
+                  .minimumInteractiveComponentSize()
+                  .testTag("submit_pdf_upload_btn")
               ) {
-                Text("Upload & Index")
+                Text(if (uploadMode == "EPUB_SEARCH") "Upload EPUB" else "Upload PDF")
               }
             }
           }

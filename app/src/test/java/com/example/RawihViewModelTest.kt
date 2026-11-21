@@ -275,4 +275,74 @@ class RawihViewModelTest {
     assertEquals(1, parsedBookStatus.pagesNeedingManualReview)
     assertEquals("READY", parsedBookStatus.volumes.first().processingStatus)
   }
+
+  @Test
+  fun testEpubAndLibraryPdfValidation_andRelativeStreamUrlResolution() {
+    // 1. Empty EPUB bytes rejected with clear status message
+    viewModel.uploadEpubForSearch(
+      bookId = "tahdhib_al_kamal",
+      volumeNumber = 1,
+      titleArabic = "تهذيب الكمال",
+      titleEnglish = "Tahdhib al-Kamal",
+      authorArabic = "المزي",
+      authorEnglish = "Al-Mizzi",
+      filename = "tahdhib.epub",
+      epubBytes = ByteArray(0)
+    )
+    assertNotNull(viewModel.uiState.value.uploadStatusMessage)
+    assertTrue(viewModel.uiState.value.uploadStatusMessage!!.contains("empty", ignoreCase = true))
+
+    // 2. Empty Customer Library PDF rejected with clear status message
+    viewModel.uploadLibraryPdfVolume(
+      bookId = "tahdhib_al_kamal",
+      volumeNumber = 1,
+      titleArabic = "تهذيب الكمال",
+      titleEnglish = "Tahdhib al-Kamal",
+      authorArabic = "المزي",
+      authorEnglish = "Al-Mizzi",
+      filename = "tahdhib.pdf",
+      pdfBytes = ByteArray(0)
+    )
+    assertNotNull(viewModel.uiState.value.uploadStatusMessage)
+    assertTrue(viewModel.uiState.value.uploadStatusMessage!!.contains("empty", ignoreCase = true))
+
+    // 3. ApiEpubUploadResponse Moshi deserialization
+    val moshi = com.squareup.moshi.Moshi.Builder().build()
+    val epubAdapter = moshi.adapter(com.example.data.api.ApiEpubUploadResponse::class.java)
+    val epubJson = """
+      {
+        "book_id": "tahdhib_al_kamal",
+        "volume_id": "vol_1",
+        "volume_number": 1,
+        "title_arabic": "تهذيب الكمال",
+        "title_english": "Tahdhib al-Kamal",
+        "author_arabic": "المزي",
+        "author_english": "Al-Mizzi",
+        "total_pages_indexed": 450,
+        "chapters_indexed": 12,
+        "narrators_matched": 30,
+        "statements_extracted": 85,
+        "citations_recorded": 85,
+        "storage_backend": "google_drive",
+        "status": "INDEXED"
+      }
+    """.trimIndent()
+    val parsedEpub = epubAdapter.fromJson(epubJson)!!
+    assertEquals("tahdhib_al_kamal", parsedEpub.bookId)
+    assertEquals(450, parsedEpub.totalPagesIndexed)
+    assertEquals("google_drive", parsedEpub.storageBackend)
+
+    // 4. Relative Google Drive stream URL resolves cleanly against Render HTTPS base URL
+    RawihRepository.updateBaseUrl("https://rawih-grading.onrender.com", enforceProductionRules = true)
+    val resolvedUrl = ApiClient.resolvePdfDownloadUrl(
+      bookId = "tahdhib_al_kamal",
+      volumeNumber = 2,
+      rawPdfUrl = "/api/v1/books/tahdhib_al_kamal/volumes/2/stream.pdf#page=14"
+    )
+    assertTrue(resolvedUrl.isSuccess)
+    assertEquals(
+      "https://rawih-grading.onrender.com/api/v1/books/tahdhib_al_kamal/volumes/2/stream.pdf",
+      resolvedUrl.getOrNull()
+    )
+  }
 }

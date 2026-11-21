@@ -1,4 +1,6 @@
 import logging
+import os
+import uuid
 from contextlib import asynccontextmanager
 from typing import AsyncGenerator
 from fastapi import FastAPI, HTTPException, Request, status
@@ -6,9 +8,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
+from backend.api.v1.endpoints import admin_web
 from backend.api.v1.router import api_v1_router
 from backend.config import get_settings
-from backend.database import check_db_connection
+from backend.database import SessionLocal, check_db_connection
 from backend.logging_config import setup_logging
 from backend.schemas.error import ErrorDetail, ErrorResponse
 from backend.schemas.health import HealthResponse
@@ -17,6 +20,54 @@ from backend.schemas.health import HealthResponse
 settings = get_settings()
 setup_logging(log_level=settings.LOG_LEVEL, log_format=settings.LOG_FORMAT)
 logger = logging.getLogger("rawihgrading.main")
+
+
+def _bootstrap_admin_user() -> None:
+    """
+    Idempotently creates or updates the initial Administrator user in PostgreSQL
+    when BOOTSTRAP_ADMIN_EMAIL and BOOTSTRAP_ADMIN_PASSWORD are configured.
+    """
+    email = (os.getenv("BOOTSTRAP_ADMIN_EMAIL") or os.getenv("INITIAL_ADMIN_EMAIL") or "").strip().lower()
+    password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD") or os.getenv("INITIAL_ADMIN_PASSWORD") or ""
+    if not email or not password or SessionLocal is None:
+        return None
+
+    full_name = (os.getenv("BOOTSTRAP_ADMIN_NAME") or "Rawih Administrator").strip()
+    db = SessionLocal()
+    try:
+        from backend.api.v1.endpoints.auth import _hash_pw
+        from backend.models.user import User
+
+        pw_hash = _hash_pw(password)
+        existing = db.query(User).filter(User.email == email).first()
+        if existing:
+            existing.hashed_password = pw_hash
+            existing.role = "admin"
+            existing.is_active = True
+            existing.is_verified = True
+            if full_name and not existing.full_name:
+                existing.full_name = full_name
+            db.commit()
+            logger.info(f"Bootstrapped/updated administrator account for '{email}'")
+        else:
+            admin_user = User(
+                id=str(uuid.uuid4()),
+                email=email,
+                hashed_password=pw_hash,
+                full_name=full_name,
+                role="admin",
+                is_active=True,
+                is_verified=True,
+            )
+            db.add(admin_user)
+            db.commit()
+            logger.info(f"Created initial administrator account for '{email}'")
+    except Exception as exc:
+        db.rollback()
+        logger.warning(f"Administrator bootstrap failed: {exc}")
+    finally:
+        db.close()
+    return None
 
 
 @asynccontextmanager
@@ -32,6 +83,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     is_db_ready = check_db_connection()
     if is_db_ready:
         logger.info("PostgreSQL database connection verified successfully")
+        _bootstrap_admin_user()
         try:
             from backend.workers.tasks import recover_incomplete_jobs
             recovered = recover_incomplete_jobs()
@@ -43,7 +95,6 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         logger.warning("PostgreSQL database is currently unreachable; health will report degraded")
 
     yield
-
 
     logger.info(f"Shutting down {settings.PROJECT_NAME} gracefully")
 
@@ -73,10 +124,13 @@ app = RawihFastAPI(
 # ---------------------------------------------------------------------------
 # CORS Security Configuration
 # ---------------------------------------------------------------------------
+_allowed_origins = settings.ALLOWED_ORIGINS if isinstance(settings.ALLOWED_ORIGINS, list) else [str(settings.ALLOWED_ORIGINS)]
+_has_wildcard_origin = "*" in _allowed_origins
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.ALLOWED_ORIGINS,
-    allow_credentials=True,
+    allow_origins=_allowed_origins,
+    allow_credentials=not _has_wildcard_origin,
     allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     allow_headers=["Authorization", "Content-Type", "Accept", "X-Requested-With"],
     expose_headers=["Content-Length", "X-Request-ID"]
@@ -149,8 +203,23 @@ async def generic_exception_handler(request: Request, exc: Exception) -> JSONRes
 
 
 # ---------------------------------------------------------------------------
-# Root Health Endpoint & API Version Routing
+# Root Metadata, Health Endpoint, Web Admin Portal, & API Version Routing
 # ---------------------------------------------------------------------------
+@app.get(
+    "/",
+    tags=["Health"],
+    summary="Service Root Status",
+    include_in_schema=True,
+)
+def root_service_info():
+    return {
+        "service": "RawihGrading API",
+        "status": "running",
+        "health": "/health",
+        "admin": "/admin",
+    }
+
+
 @app.get(
     "/health",
     response_model=HealthResponse,
@@ -163,6 +232,9 @@ def root_health_check() -> HealthResponse:
     from backend.api.v1.endpoints.health import get_health
     return get_health()
 
+
+# Mount self-contained Admin Web Portal at /admin
+app.include_router(admin_web.router)
 
 # Register API v1 Versioned Router
 app.include_router(api_v1_router, prefix=settings.API_V1_PREFIX)

@@ -1,0 +1,40 @@
+# =============================================================================
+# RawihGrading FastAPI Backend — Render Free Tier Dockerfile (512 MB RAM)
+# Automatically runs Alembic migrations against Neon PostgreSQL on startup
+# and binds to Render's dynamic $PORT with Google Drive 5 TB storage support.
+# =============================================================================
+FROM python:3.11-slim
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PORT=8080 \
+    ENVIRONMENT=production \
+    PYTHONPATH=/app \
+    RAWIH_LOCAL_STORAGE_DIR=/tmp/rawih_local_storage
+
+WORKDIR /app
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    libpq5 \
+    curl \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN groupadd -r rawih && useradd -r -g rawih -d /app -s /sbin/nologin rawih
+
+COPY backend/requirements.render.txt /app/backend/requirements.render.txt
+RUN pip install --no-cache-dir --upgrade pip && \
+    pip install --no-cache-dir -r /app/backend/requirements.render.txt
+
+COPY backend /app/backend
+COPY backend/alembic.ini /app/alembic.ini
+
+RUN ln -sf /app/backend/alembic /app/alembic && \
+    mkdir -p /tmp/rawih_local_storage && \
+    chown -R rawih:rawih /app /tmp/rawih_local_storage
+
+USER rawih
+
+EXPOSE 8080
+
+# Run Alembic DB migrations automatically (safe & idempotent), then start FastAPI
+CMD ["sh", "-c", "alembic -c /app/alembic.ini upgrade head && exec uvicorn backend.main:app --host 0.0.0.0 --port ${PORT:-8080} --workers 1 --access-log"]

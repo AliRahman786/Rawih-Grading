@@ -101,6 +101,30 @@ interface RawihApiService {
     @Part file: MultipartBody.Part
   ): Response<ApiPdfUploadResponse>
 
+  @Multipart
+  @POST("api/v1/admin/pdf/epub/upload")
+  suspend fun uploadBookEpub(
+    @Part("book_id") bookId: RequestBody?,
+    @Part("volume_number") volumeNumber: RequestBody,
+    @Part("title_arabic") titleArabic: RequestBody,
+    @Part("title_english") titleEnglish: RequestBody,
+    @Part("author_arabic") authorArabic: RequestBody,
+    @Part("author_english") authorEnglish: RequestBody,
+    @Part file: MultipartBody.Part
+  ): Response<ApiEpubUploadResponse>
+
+  @Multipart
+  @POST("api/v1/admin/pdf/library")
+  suspend fun uploadCustomerLibraryPdf(
+    @Part("book_id") bookId: RequestBody?,
+    @Part("volume_number") volumeNumber: RequestBody,
+    @Part("title_arabic") titleArabic: RequestBody,
+    @Part("title_english") titleEnglish: RequestBody,
+    @Part("author_arabic") authorArabic: RequestBody,
+    @Part("author_english") authorEnglish: RequestBody,
+    @Part file: MultipartBody.Part
+  ): Response<ApiBookVolume>
+
   @GET("api/v1/books/{book_id}/volumes/{volume_number}/pages/{page_number}")
   suspend fun getPdfPageView(
     @Path("book_id") bookId: String,

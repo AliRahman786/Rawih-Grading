@@ -279,7 +279,7 @@ def get_pdf_page_view(
 @router.get(
     "/{book_id}/volumes/{volume_number}/stream.pdf",
     summary="Stream Stored Volume PDF",
-    description="Streams the verified PDF byte stream from Google Cloud Storage or local storage using durable PostgreSQL metadata."
+    description="Streams the verified PDF byte stream from Google Drive, Google Cloud Storage, or local storage using durable PostgreSQL metadata."
 )
 def stream_pdf_volume(
     book_id: str,
@@ -305,7 +305,8 @@ def stream_pdf_volume(
             content=pdf_bytes,
             media_type="application/pdf",
             headers={
-                "Content-Disposition": f'inline; filename="{book_id}_vol_{volume_number}.pdf"'
+                "Content-Disposition": f'inline; filename="{book_id}_vol_{volume_number}.pdf"',
+                "Cache-Control": "private, max-age=300",
             }
         )
     except ImportError:

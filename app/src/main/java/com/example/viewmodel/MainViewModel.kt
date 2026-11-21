@@ -379,6 +379,80 @@ class MainViewModel : ViewModel() {
     }
   }
 
+  fun uploadEpubForSearch(
+    bookId: String,
+    volumeNumber: Int,
+    titleArabic: String,
+    titleEnglish: String,
+    authorArabic: String,
+    authorEnglish: String,
+    filename: String,
+    epubBytes: ByteArray
+  ) {
+    viewModelScope.launch {
+      val res = RawihRepository.uploadEpubForSearch(
+        bookId = bookId,
+        volumeNumber = volumeNumber,
+        titleArabic = titleArabic,
+        titleEnglish = titleEnglish,
+        authorArabic = authorArabic,
+        authorEnglish = authorEnglish,
+        filename = filename,
+        epubBytes = epubBytes
+      )
+      res.onSuccess { dto ->
+        _uiState.update {
+          it.copy(
+            uploadStatusMessage = "Search EPUB indexed: ${dto.titleArabic.ifBlank { dto.titleEnglish }} Vol. ${dto.volumeNumber} (${dto.totalPagesIndexed} pages, ${dto.chaptersIndexed} chapters, ${dto.statementsExtracted} statements, backend: ${dto.storageBackend ?: "cloud"})"
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            uploadStatusMessage = "EPUB upload failed: ${err.message ?: "Unknown error"}"
+          )
+        }
+      }
+    }
+  }
+
+  fun uploadLibraryPdfVolume(
+    bookId: String,
+    volumeNumber: Int,
+    titleArabic: String,
+    titleEnglish: String,
+    authorArabic: String,
+    authorEnglish: String,
+    filename: String,
+    pdfBytes: ByteArray
+  ) {
+    viewModelScope.launch {
+      val res = RawihRepository.uploadLibraryPdfVolume(
+        bookId = bookId,
+        volumeNumber = volumeNumber,
+        titleArabic = titleArabic,
+        titleEnglish = titleEnglish,
+        authorArabic = authorArabic,
+        authorEnglish = authorEnglish,
+        filename = filename,
+        pdfBytes = pdfBytes
+      )
+      res.onSuccess { vol ->
+        _uiState.update {
+          it.copy(
+            uploadStatusMessage = "Reading PDF uploaded: ${vol.bookId} Vol. ${vol.volumeNumber} (${vol.totalPages} pages, ${vol.processingStatus}, backend: ${vol.storageBackend ?: "cloud"})"
+          )
+        }
+      }.onFailure { err ->
+        _uiState.update {
+          it.copy(
+            uploadStatusMessage = "Library PDF upload failed: ${err.message ?: "Unknown error"}"
+          )
+        }
+      }
+    }
+  }
+
 
   fun dismissUploadStatusMessage() {
     _uiState.update { it.copy(uploadStatusMessage = null) }

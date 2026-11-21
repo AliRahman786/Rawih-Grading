@@ -50,11 +50,16 @@ android {
       isCrunchPngs = false
       isMinifyEnabled = false
       proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+      val releaseApiUrl = (project.findProperty("API_BASE_URL") as? String)?.trim().orEmpty()
+        .ifEmpty { System.getenv("API_BASE_URL")?.trim().orEmpty() }
+        .ifEmpty { "https://rawih-grading.onrender.com/" }
+      buildConfigField("String", "RELEASE_API_BASE_URL", "\"$releaseApiUrl\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("release")
     }
     debug {
+      buildConfigField("String", "RELEASE_API_BASE_URL", "\"\"")
       // Do not remove or modify this signingConfig assignment. It is necessary for Android apps in
       // AI Studio.
       signingConfig = signingConfigs.getByName("debugConfig")

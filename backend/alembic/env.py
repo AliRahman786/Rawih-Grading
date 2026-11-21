@@ -8,7 +8,7 @@ from sqlalchemy import engine_from_config, pool
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "..")))
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from backend.config import get_settings
+from backend.config import get_settings, normalize_database_url
 from backend.models import Base
 
 # Alembic Config object
@@ -22,7 +22,7 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 settings = get_settings()
-resolved_db_url = os.getenv("DATABASE_URL") or settings.get_database_url()
+resolved_db_url = normalize_database_url(os.getenv("DATABASE_URL") or settings.get_database_url())
 config.set_main_option("sqlalchemy.url", resolved_db_url)
 
 
@@ -49,7 +49,9 @@ def run_migrations_online() -> None:
     Creates an Engine and associates a connection with the context.
     """
     configuration = config.get_section(config.config_ini_section, {})
-    configuration["sqlalchemy.url"] = os.getenv("DATABASE_URL") or settings.get_database_url()
+    configuration["sqlalchemy.url"] = normalize_database_url(
+        os.getenv("DATABASE_URL") or settings.get_database_url()
+    )
 
     connectable = engine_from_config(
         configuration,

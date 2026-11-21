@@ -15,10 +15,17 @@ object ApiClient {
 
   const val UNCONFIGURED_SENTINEL = "UNCONFIGURED_API_BASE_URL"
   const val DEVELOPMENT_BASE_URL = "http://10.0.2.2:8000/"
+  const val PRODUCTION_DEFAULT_BASE_URL = "https://rawih-grading.onrender.com/"
   private const val RETROFIT_INERT_BOOTSTRAP_URL = "https://localhost/"
 
   private val configuredBuildUrl: String = try {
     BuildConfig::class.java.getDeclaredField("API_BASE_URL").get(null) as? String ?: ""
+  } catch (_: Exception) {
+    ""
+  }.trim()
+
+  private val configuredReleaseFallbackUrl: String = try {
+    BuildConfig::class.java.getDeclaredField("RELEASE_API_BASE_URL").get(null) as? String ?: ""
   } catch (_: Exception) {
     ""
   }.trim()
@@ -28,8 +35,12 @@ object ApiClient {
       configuredBuildUrl != UNCONFIGURED_SENTINEL &&
       validateBaseUrl(configuredBuildUrl, enforceProductionRules = !BuildConfig.DEBUG).isSuccess ->
       validateBaseUrl(configuredBuildUrl, enforceProductionRules = !BuildConfig.DEBUG).getOrThrow()
+    !BuildConfig.DEBUG -> {
+      val fallback = configuredReleaseFallbackUrl.ifEmpty { PRODUCTION_DEFAULT_BASE_URL }
+      validateBaseUrl(fallback, enforceProductionRules = true).getOrElse { PRODUCTION_DEFAULT_BASE_URL }
+    }
     BuildConfig.DEBUG -> DEVELOPMENT_BASE_URL
-    else -> ""
+    else -> PRODUCTION_DEFAULT_BASE_URL
   }
 
   val isReleaseEndpointConfigured: Boolean
@@ -74,9 +85,9 @@ object ApiClient {
 
   private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
     .addInterceptor(authInterceptor)
-    .connectTimeout(15, TimeUnit.SECONDS)
-    .readTimeout(30, TimeUnit.SECONDS)
-    .writeTimeout(60, TimeUnit.SECONDS)
+    .connectTimeout(30, TimeUnit.SECONDS)
+    .readTimeout(90, TimeUnit.SECONDS)
+    .writeTimeout(90, TimeUnit.SECONDS)
     .retryOnConnectionFailure(true)
     .build()
 
@@ -181,9 +192,9 @@ object ApiClient {
   fun getAuthToken(): String? = authToken
 
   private val pdfDownloadClient: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(20, TimeUnit.SECONDS)
-    .readTimeout(60, TimeUnit.SECONDS)
-    .writeTimeout(30, TimeUnit.SECONDS)
+    .connectTimeout(30, TimeUnit.SECONDS)
+    .readTimeout(90, TimeUnit.SECONDS)
+    .writeTimeout(90, TimeUnit.SECONDS)
     .followRedirects(true)
     .followSslRedirects(true)
     .retryOnConnectionFailure(true)

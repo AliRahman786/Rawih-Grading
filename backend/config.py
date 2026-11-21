@@ -25,10 +25,24 @@ except ImportError:
         return lambda f: f
 
 
+def normalize_database_url(raw_url: str) -> str:
+    """
+    Normalizes PostgreSQL connection strings (including Neon `postgres://` or `postgresql://`)
+    to `postgresql+psycopg2://` for SQLAlchemy 2.0 compatibility.
+    Preserves query parameters such as `?sslmode=require`.
+    """
+    url = (raw_url or "").strip()
+    if url.startswith("postgres://"):
+        return "postgresql+psycopg2://" + url[len("postgres://"):]
+    if url.startswith("postgresql://"):
+        return "postgresql+psycopg2://" + url[len("postgresql://"):]
+    return url
+
+
 class Settings(BaseSettings):
     """
     Application Settings loaded from environment variables or .env file.
-    Refuses to start in production mode if SECRET_KEY is missing or uses the development fallback.
+    Refuses to start in production mode if SECRET_KEY (or JWT_SECRET_KEY) is missing or uses the development fallback.
     """
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -44,7 +58,8 @@ class Settings(BaseSettings):
     ENVIRONMENT: str = os.getenv("ENVIRONMENT", "development")
     DEBUG: bool = os.getenv("DEBUG", "false").lower() in ("1", "true", "yes")
     API_V1_PREFIX: str = "/api/v1"
-    SECRET_KEY: str = os.getenv("SECRET_KEY", INSECURE_DEV_FALLBACK_SECRET)
+    JWT_SECRET_KEY: Optional[str] = os.getenv("JWT_SECRET_KEY")
+    SECRET_KEY: str = os.getenv("SECRET_KEY") or os.getenv("JWT_SECRET_KEY") or INSECURE_DEV_FALLBACK_SECRET
 
     # Google Cloud Configuration
     GCP_PROJECT_ID: str = os.getenv("GCP_PROJECT_ID", "")
@@ -62,10 +77,15 @@ class Settings(BaseSettings):
     @field_validator("ALLOWED_ORIGINS", mode="before")
     @classmethod
     def assemble_cors_origins(cls, v: Union[str, List[str]]) -> List[str]:
-        if isinstance(v, str) and not v.startswith("["):
-            return [i.strip() for i in v.split(",") if i.strip()]
-        elif isinstance(v, (list, str)):
-            return v  # type: ignore
+        if isinstance(v, str):
+            stripped = v.strip()
+            if stripped == "*":
+                return ["*"]
+            if not stripped.startswith("["):
+                return [i.strip() for i in stripped.split(",") if i.strip()]
+            return stripped  # type: ignore
+        elif isinstance(v, list):
+            return v
         raise ValueError(v)
 
     # PostgreSQL Database Connection
@@ -87,6 +107,13 @@ class Settings(BaseSettings):
     LOG_FORMAT: str = os.getenv("LOG_FORMAT", "json")
 
     def model_post_init(self, __context: Any) -> None:
+        fields_set = getattr(self, "model_fields_set", set())
+        current_secret = (self.SECRET_KEY or "").strip()
+        if not current_secret or ("SECRET_KEY" not in fields_set and current_secret == INSECURE_DEV_FALLBACK_SECRET):
+            jwt_fallback = (self.JWT_SECRET_KEY or os.getenv("JWT_SECRET_KEY") or "").strip()
+            if jwt_fallback:
+                self.SECRET_KEY = jwt_fallback
+
         if str(self.ENVIRONMENT).lower().strip() == "production":
             self.validate_production_security()
 
@@ -105,19 +132,19 @@ class Settings(BaseSettings):
             ):
                 raise RuntimeError(
                     "BLOCKED: Production environment refuses to start with an insecure default or missing SECRET_KEY. "
-                    "Set a strong cryptographic SECRET_KEY (>= 16 characters) in your Cloud Run environment."
+                    "Set a strong cryptographic SECRET_KEY or JWT_SECRET_KEY (>= 16 characters) in your environment."
                 )
 
     def get_database_url(self) -> str:
         """
-        Returns the configured DATABASE_URL or constructs it dynamically
-        from individual PostgreSQL credentials.
+        Returns the configured DATABASE_URL (normalized to postgresql+psycopg2://)
+        or constructs it dynamically from individual PostgreSQL credentials.
         """
         if self.DATABASE_URL:
-            return self.DATABASE_URL
+            return normalize_database_url(self.DATABASE_URL)
         password_section = f":{self.POSTGRES_PASSWORD}" if self.POSTGRES_PASSWORD else ""
         return (
-            f"postgresql://{self.POSTGRES_USER}{password_section}@"
+            f"postgresql+psycopg2://{self.POSTGRES_USER}{password_section}@"
             f"{self.POSTGRES_SERVER}:{self.POSTGRES_PORT}/{self.POSTGRES_DB}"
         )
 

@@ -1,9 +1,11 @@
 from datetime import datetime, timezone
-from backend.api.fastapi_compat import APIRouter, HTTPException, status
+from backend.api.fastapi_compat import APIRouter, Depends, HTTPException, status
 
+from backend.api.v1.endpoints.auth import require_admin
 from backend.config import get_settings
 from backend.database import check_db_connection
 from backend.schemas.health import HealthResponse
+from backend.schemas.user import UserProfileResponse
 
 router = APIRouter()
 settings = get_settings()
@@ -59,3 +61,18 @@ def get_readiness() -> HealthResponse:
         database="connected" if is_db_connected else "unreachable",
         timestamp=datetime.now(timezone.utc)
     )
+
+
+@router.get(
+    "/health/storage",
+    status_code=status.HTTP_200_OK,
+    summary="Verify Active Storage Backend Health (Admin Only)",
+    description="Executes an authenticated operational health check against Google Drive, GCS, or local storage."
+)
+def get_storage_health(
+    perform_roundtrip: bool = False,
+    current_admin: UserProfileResponse = Depends(require_admin),
+):
+    from backend.services.storage_service import StorageService
+    return StorageService.verify_operational_status(perform_roundtrip=perform_roundtrip)
+

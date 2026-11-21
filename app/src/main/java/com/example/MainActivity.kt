@@ -269,6 +269,30 @@ class MainActivity : ComponentActivity() {
                         pdfBytes = pdfBytes
                       )
                     },
+                    onUploadEpubForSearch = { bookId, vol, titleAr, titleEn, authorAr, authorEn, filename, epubBytes ->
+                      viewModel.uploadEpubForSearch(
+                        bookId = bookId,
+                        volumeNumber = vol,
+                        titleArabic = titleAr,
+                        titleEnglish = titleEn,
+                        authorArabic = authorAr,
+                        authorEnglish = authorEn,
+                        filename = filename,
+                        epubBytes = epubBytes
+                      )
+                    },
+                    onUploadLibraryPdfVolume = { bookId, vol, titleAr, titleEn, authorAr, authorEn, filename, pdfBytes ->
+                      viewModel.uploadLibraryPdfVolume(
+                        bookId = bookId,
+                        volumeNumber = vol,
+                        titleArabic = titleAr,
+                        titleEnglish = titleEn,
+                        authorArabic = authorAr,
+                        authorEnglish = authorEn,
+                        filename = filename,
+                        pdfBytes = pdfBytes
+                      )
+                    },
                     onRefreshBookStatus = { bookId -> viewModel.refreshBookStatus(bookId) },
                     onRefreshCustomerLibrary = { viewModel.refreshCustomerLibrary() },
                     onSelectDigitalLibraryVolume = { volumeItem ->

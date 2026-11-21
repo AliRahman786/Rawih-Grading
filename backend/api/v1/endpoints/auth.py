@@ -450,3 +450,64 @@ def logout(
 @router.get("/me", response_model=UserProfileResponse, summary="Get Current Researcher Profile")
 def get_me(current_user: UserProfileResponse = Depends(get_current_user)):
     return current_user
+
+
+def bootstrap_initial_admin(db: Optional[Session] = None) -> bool:
+    """
+    Idempotently creates or promotes the initial administrator account configured via
+    INITIAL_ADMIN_EMAIL and INITIAL_ADMIN_PASSWORD environment variables.
+    Returns True if an admin account was created or ensured, False if env vars are unset.
+    """
+    email = (os.getenv("INITIAL_ADMIN_EMAIL") or "").strip().lower()
+    password = (os.getenv("INITIAL_ADMIN_PASSWORD") or "").strip()
+    full_name = (os.getenv("INITIAL_ADMIN_NAME") or "RawihGrading Admin").strip()
+
+    if not email or "@" not in email or len(password) < 8:
+        return False
+
+    hashed = _hash_pw(password)
+
+    if db is not None and User is not None and hasattr(db, "query"):
+        existing = db.query(User).filter(User.email == email).first()
+        if existing is not None:
+            changed = False
+            if existing.role != "admin":
+                existing.role = "admin"
+                changed = True
+            if not getattr(existing, "is_active", True):
+                existing.is_active = True
+                changed = True
+            if changed:
+                db.commit()
+            return True
+
+        admin_user = User(
+            id=str(uuid.uuid4()),
+            email=email,
+            hashed_password=hashed,
+            full_name=full_name,
+            role="admin",
+            is_active=True,
+            is_verified=True,
+        )
+        db.add(admin_user)
+        db.commit()
+        return True
+
+    # Standalone/in-memory fallback
+    existing_mem = _REGISTERED_USERS.get(email)
+    if existing_mem is not None:
+        existing_mem["role"] = "admin"
+        existing_mem["is_active"] = True
+        return True
+
+    _REGISTERED_USERS[email] = {
+        "id": str(uuid.uuid4()),
+        "email": email,
+        "hashed_password": hashed,
+        "full_name": full_name,
+        "role": "admin",
+        "is_active": True,
+    }
+    return True
+
