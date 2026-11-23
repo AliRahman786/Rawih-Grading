@@ -40,7 +40,12 @@ from backend.schemas.search import (
     NarratorSearchResult,
     SearchEngineResponse,
 )
-from backend.services.arabic_normalizer import ArabicTextNormalizer, normalize_arabic
+from backend.services.arabic_normalizer import (
+    ArabicTextNormalizer,
+    has_arabic_script,
+    normalize_arabic,
+    transliterate_latin_to_arabic,
+)
 from backend.services.narrator_identity_service import NarratorIdentityService
 
 logger = logging.getLogger("rawihgrading.search_engine")
@@ -51,13 +56,22 @@ logger = logging.getLogger("rawihgrading.search_engine")
 # Single weighted SQL query executing strictly on Neon PostgreSQL with ZERO LLMs:
 #   - Tier 1 (10.0x): Exact match on narrator_aliases.alias_norm OR narrator_refs.heading_norm
 #                     (also matching heading_norm after stripping leading entry number)
-#   - Tier 2 ( 7.5x): Exact normalized substring in heading_norm OR all tokens in heading_norm
+#   - Tier 2 ( 7.5x): Exact normalized substring in heading_norm OR all core tokens in heading_norm
+#                     OR primary name tokens in heading_norm with full tokens across heading+body
 #   - Tier 3 ( 5.0x): pg_trgm similarity() / word_similarity() on heading_norm / alias_norm
-#   - Tier 4 ( 1.0x): Substring / all-token / trigram match on body_norm
+#   - Tier 4 ( 1.0x): Substring / all-token / trigram match on body_norm or heading+body
+#
+# CRITICAL POSTGRESQL TYPE-SAFETY NOTES:
+#   1. `narrator_aliases.narrator_id` may be VARCHAR(36) on legacy DBs (migration 001)
+#      while `narrator_refs.narrator_id` is BIGINT (migration 006). Both sides are
+#      explicitly CAST to TEXT in the LEFT JOIN so PostgreSQL NEVER raises
+#      `operator does not exist: character varying = bigint`.
+#   2. Regex uses literal Arabic-Indic digits `٠-٩` (NOT `\u0660-\u0669`, which is
+#      invalid in standard PostgreSQL string literals).
 POSTGRES_WEIGHTED_SEARCH_SQL = """
 WITH alias_scores AS (
     SELECT
-        na.narrator_id,
+        CAST(na.narrator_id AS TEXT) AS narrator_id_txt,
         MAX(
             CASE
                 WHEN na.alias_norm = %(q_norm)s THEN 10.0
@@ -74,7 +88,7 @@ WITH alias_scores AS (
           OR na.alias_norm %% %(q_norm)s
           OR na.alias_norm LIKE %(q_like)s
       )
-    GROUP BY na.narrator_id
+    GROUP BY CAST(na.narrator_id AS TEXT)
 ),
 scored_refs AS (
     SELECT
@@ -91,7 +105,7 @@ scored_refs AS (
         GREATEST(
             CASE
                 WHEN r.heading_norm = %(q_norm)s
-                  OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9\\u0660-\\u0669]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
+                  OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
                 THEN 10.0
                 ELSE 0.0
             END,
@@ -103,6 +117,13 @@ scored_refs AS (
                       AND NOT EXISTS (
                           SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
                           WHERE r.heading_norm NOT LIKE ('%%' || t.tok || '%%')
+                      )
+                  )
+                  OR (
+                      %(primary_token_count)s >= 2
+                      AND NOT EXISTS (
+                          SELECT 1 FROM unnest(%(q_primary_tokens)s::text[]) AS p(tok)
+                          WHERE r.heading_norm NOT LIKE ('%%' || p.tok || '%%')
                       )
                   )
                 THEN 7.5
@@ -119,7 +140,7 @@ scored_refs AS (
                       %(token_count)s > 1
                       AND NOT EXISTS (
                           SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
-                          WHERE r.body_norm NOT LIKE ('%%' || t.tok || '%%')
+                          WHERE (r.heading_norm || ' ' || r.body_norm) NOT LIKE ('%%' || t.tok || '%%')
                       )
                   )
                   OR r.body_norm %% %(q_norm)s
@@ -128,7 +149,9 @@ scored_refs AS (
             END
         ) AS match_score
     FROM narrator_refs r
-    LEFT JOIN alias_scores a ON a.narrator_id = r.narrator_id
+    LEFT JOIN alias_scores a
+           ON r.narrator_id IS NOT NULL
+          AND a.narrator_id_txt = CAST(r.narrator_id AS TEXT)
     WHERE
         (%(book_title)s::text IS NULL OR r.book_title = %(book_title)s::text)
         AND (%(volume)s::text IS NULL OR r.volume = %(volume)s::text)
@@ -140,16 +163,115 @@ scored_refs AS (
             OR r.body_norm %% %(q_norm)s
             OR r.body_norm LIKE %(q_like)s
             OR (
+                %(primary_token_count)s >= 2
+                AND NOT EXISTS (
+                    SELECT 1 FROM unnest(%(q_primary_tokens)s::text[]) AS p(tok)
+                    WHERE r.heading_norm NOT LIKE ('%%' || p.tok || '%%')
+                )
+            )
+            OR (
                 %(token_count)s > 1
-                AND (
-                    NOT EXISTS (
-                        SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
-                        WHERE r.heading_norm NOT LIKE ('%%' || t.tok || '%%')
-                    )
-                    OR NOT EXISTS (
-                        SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
-                        WHERE r.body_norm NOT LIKE ('%%' || t.tok || '%%')
-                    )
+                AND NOT EXISTS (
+                    SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
+                    WHERE (r.heading_norm || ' ' || r.body_norm) NOT LIKE ('%%' || t.tok || '%%')
+                )
+            )
+        )
+)
+SELECT
+    id,
+    narrator_id,
+    book_title,
+    edition,
+    volume,
+    page,
+    entry_no,
+    heading_display,
+    body_display,
+    drive_url,
+    ROUND(match_score::numeric, 4)::float8 AS match_score,
+    COUNT(*) OVER() AS total_count
+FROM scored_refs
+WHERE match_score > 0.0
+ORDER BY match_score DESC, id ASC
+LIMIT %(limit)s OFFSET %(offset)s;
+"""
+
+# Pure standard-SQL fallback query against `narrator_refs` ONLY (no `pg_trgm`, no `narrator_aliases` join).
+# Automatically invoked if a host database lacks `pg_trgm` privileges or `narrator_aliases.alias_norm`,
+# guaranteeing `/api/v1/search` NEVER crashes with HTTP 500.
+POSTGRES_FALLBACK_SEARCH_SQL = """
+WITH scored_refs AS (
+    SELECT
+        r.id,
+        r.narrator_id,
+        r.book_title,
+        r.edition,
+        r.volume,
+        r.page,
+        r.entry_no,
+        r.heading_display,
+        r.body_display,
+        r.drive_url,
+        GREATEST(
+            CASE
+                WHEN r.heading_norm = %(q_norm)s
+                  OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
+                THEN 10.0
+                ELSE 0.0
+            END,
+            CASE
+                WHEN r.heading_norm LIKE %(q_like)s
+                  OR (
+                      %(token_count)s > 1
+                      AND NOT EXISTS (
+                          SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
+                          WHERE r.heading_norm NOT LIKE ('%%' || t.tok || '%%')
+                      )
+                  )
+                  OR (
+                      %(primary_token_count)s >= 2
+                      AND NOT EXISTS (
+                          SELECT 1 FROM unnest(%(q_primary_tokens)s::text[]) AS p(tok)
+                          WHERE r.heading_norm NOT LIKE ('%%' || p.tok || '%%')
+                      )
+                  )
+                THEN 7.5
+                ELSE 0.0
+            END,
+            CASE
+                WHEN r.body_norm LIKE %(q_like)s
+                  OR (
+                      %(token_count)s > 1
+                      AND NOT EXISTS (
+                          SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
+                          WHERE (r.heading_norm || ' ' || r.body_norm) NOT LIKE ('%%' || t.tok || '%%')
+                      )
+                  )
+                THEN 1.0
+                ELSE 0.0
+            END
+        ) AS match_score
+    FROM narrator_refs r
+    WHERE
+        (%(book_title)s::text IS NULL OR r.book_title = %(book_title)s::text)
+        AND (%(volume)s::text IS NULL OR r.volume = %(volume)s::text)
+        AND (
+            r.heading_norm = %(q_norm)s
+            OR r.heading_norm LIKE %(q_like)s
+            OR r.body_norm LIKE %(q_like)s
+            OR (
+                %(primary_token_count)s >= 2
+                AND NOT EXISTS (
+                    SELECT 1 FROM unnest(%(q_primary_tokens)s::text[]) AS p(tok)
+                    WHERE r.heading_norm NOT LIKE ('%%' || p.tok || '%%')
+                )
+            )
+            OR (
+                %(token_count)s > 1
+                AND NOT EXISTS (
+                    SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
+                    WHERE (r.heading_norm || ' ' || r.body_norm) NOT LIKE ('%%' || t.tok || '%%')
                 )
             )
         )
@@ -184,24 +306,73 @@ ORDER BY book_title;
 """
 
 _LEADING_ENTRY_NUM_RE = re.compile(r"^\s*[\(\[]?[0-9\u0660-\u0669]+[\)\]]?\s*[-–—:\.\)]*\s*")
+# Patronymic / kunyah grammatical connectors whose case varies in Arabic (أبو/أبي/أبا, بن/ابن)
+_ARABIC_CONNECTOR_TOKENS = {"بن", "ابن", "بنت", "ابو", "ابي", "ابا", "عن", "من", "في"}
 
 
-def _extract_search_tokens(q_norm: str) -> List[str]:
+def _sort_volumes(volumes: List[str]) -> List[str]:
+    """Sorts volume identifiers naturally (2, 3, ..., 9, 10, 11, 12 instead of 10, 11, 12, 2)."""
+    def _vol_key(v: str) -> Tuple[int, int, str]:
+        s = str(v).strip()
+        if s.isdigit():
+            return (0, int(s), s)
+        m = re.search(r"\d+", s)
+        if m:
+            return (1, int(m.group(0)), s)
+        return (2, 0, s)
+
+    return sorted([str(v) for v in volumes], key=_vol_key)
+
+
+def _extract_search_tokens(q_norm: str) -> Tuple[List[str], List[str]]:
     """
-    Splits normalized Arabic query into meaningful search tokens while normalizing
-    classical patronymic/kunyah inflections (`ابن` -> `بن`, `ابي`/`ابا` -> `ابو` as variants).
+    Splits normalized Arabic query into:
+      1) `core_tokens`: substantive name/nisbah tokens with leading `ال` stripped from long
+         nisbahs (so `السمرقندي` -> `سمرقندي`, which matches both `السمرقندي` and `سمرقندي`
+         via LIKE) and grammatical case-inflected connectors (`بن`/`ابن`/`ابو`/`ابي`/`ابا`)
+         excluded when at least 2 substantive tokens exist.
+      2) `primary_tokens`: the first 2 substantive tokens (typically narrator's ism + father's ism,
+         e.g. `['ابراهيم', 'شماس']` or `['صالح', 'حيان']`) so long biographical queries still
+         match concise EPUB headings like `إبراهيم بن شماس`.
     """
     raw_tokens = [t.strip() for t in q_norm.split() if len(t.strip()) >= 2]
-    # Deduplicate while preserving order; cap at 6 tokens to keep SQL fast
-    seen = set()
-    out: List[str] = []
+
+    def _canonical_tok(tok: str) -> str:
+        # Strip leading `ال` on longer tokens (>= 5 chars) so `السمرقندي` matches both
+        # `السمرقندي` and `سمرقندي` via substring LIKE
+        if tok.startswith("ال") and len(tok) >= 5:
+            return tok[2:]
+        if tok == "ابن":
+            return "بن"
+        return tok
+
+    substantive: List[str] = []
+    seen_sub = set()
     for tok in raw_tokens:
-        if tok not in seen:
-            seen.add(tok)
-            out.append(tok)
-        if len(out) >= 6:
+        if tok in _ARABIC_CONNECTOR_TOKENS:
+            continue
+        ct = _canonical_tok(tok)
+        if ct and ct not in seen_sub:
+            seen_sub.add(ct)
+            substantive.append(ct)
+        if len(substantive) >= 6:
             break
-    return out
+
+    if len(substantive) >= 2:
+        core_tokens = substantive
+    else:
+        seen_all = set()
+        core_tokens = []
+        for tok in raw_tokens:
+            ct = _canonical_tok(tok)
+            if ct and ct not in seen_all:
+                seen_all.add(ct)
+                core_tokens.append(ct)
+            if len(core_tokens) >= 6:
+                break
+
+    primary_tokens = substantive[:2] if len(substantive) >= 2 else []
+    return core_tokens, primary_tokens
 
 
 def _token_matches_text(tok: str, haystack_norm: str) -> bool:
@@ -247,16 +418,33 @@ def _trigram_similarity(a: str, b: str) -> float:
     return len(ta & tb) / float(len(union))
 
 
+def _prepare_deterministic_query(raw_query: str) -> str:
+    """
+    Converts raw user query into normalized Arabic for deterministic SQL search:
+    - If query already contains Arabic script -> `normalize_arabic(raw_query)` (1:1 parity).
+    - If query is Latin/Romanized (e.g. `Ṣāliḥ ibn Ḥayyān` or
+      `Ibrahim ibn Shammas Abu Ishaq al-Samarkandi`) -> deterministic zero-AI
+      `transliterate_latin_to_arabic(raw_query)`.
+    """
+    if not raw_query:
+        return ""
+    if has_arabic_script(raw_query):
+        return normalize_arabic(raw_query)
+    converted = transliterate_latin_to_arabic(raw_query)
+    return converted if converted else normalize_arabic(raw_query)
+
+
 class DeterministicRijalSearchEngine:
     """
     100% deterministic, zero-hallucination Hadith Narrator (Rijal) Search Engine.
     - ZERO runtime LLM / AI calls.
     - Returns verbatim `heading_display` and `body_display` stored in Neon PostgreSQL.
+    - Supports both Arabic script queries and deterministic Latin/Romanized narrator queries.
     - Enforces 4-tier weighted ranking:
       1) Exact match on `narrator_aliases.alias_norm` or `narrator_refs.heading_norm` -> 10.0x
-      2) Substring or multi-token AND match inside `heading_norm`                     ->  7.5x
+      2) Substring or core-token match inside `heading_norm`                          ->  7.5x
       3) Trigram similarity on `heading_norm` / `alias_norm`                          ->  5.0x
-      4) Substring / multi-token AND / trigram match on `body_norm`                   ->  1.0x
+      4) Substring / multi-token AND / trigram match on `body_norm` / heading+body    ->  1.0x
     """
 
     @classmethod
@@ -281,7 +469,7 @@ class DeterministicRijalSearchEngine:
     ) -> DeterministicSearchResponse:
         started = time.perf_counter()
         raw_query = (query or "").strip()
-        q_norm = normalize_arabic(raw_query)
+        q_norm = _prepare_deterministic_query(raw_query)
         clean_book = book_title.strip() if book_title and book_title.strip() else None
         clean_volume = str(volume).strip() if volume is not None and str(volume).strip() else None
         safe_limit = max(1, min(int(limit), 100))
@@ -304,10 +492,14 @@ class DeterministicRijalSearchEngine:
         # Escape SQL LIKE wildcards in user input so `%` and `_` are matched literally
         escaped_like = q_norm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
         q_like = f"%{escaped_like}%"
-        q_tokens = _extract_search_tokens(q_norm)
+        q_tokens, q_primary_tokens = _extract_search_tokens(q_norm)
         escaped_tokens = [
             t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
             for t in q_tokens
+        ]
+        escaped_primary = [
+            t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+            for t in q_primary_tokens
         ]
 
         # Prefer psycopg v3 pool against Neon PostgreSQL unless caller explicitly passed a SQLite test session
@@ -318,6 +510,7 @@ class DeterministicRijalSearchEngine:
                     q_norm=q_norm,
                     q_like=q_like,
                     q_tokens=escaped_tokens,
+                    q_primary_tokens=escaped_primary,
                     book_title=clean_book,
                     volume=clean_volume,
                     limit=safe_limit,
@@ -342,6 +535,7 @@ class DeterministicRijalSearchEngine:
             q_norm=q_norm,
             q_like=q_like,
             q_tokens=q_tokens,
+            q_primary_tokens=q_primary_tokens,
             book_title=clean_book,
             volume=clean_volume,
             limit=safe_limit,
@@ -361,33 +555,7 @@ class DeterministicRijalSearchEngine:
         )
 
     @classmethod
-    def _search_postgres_psycopg(
-        cls,
-        q_norm: str,
-        q_like: str,
-        q_tokens: List[str],
-        book_title: Optional[str],
-        volume: Optional[str],
-        limit: int,
-        offset: int,
-    ) -> Tuple[List[CitationSearchItem], int]:
-        from backend.database import get_psycopg_conn
-
-        params = {
-            "q_norm": q_norm,
-            "q_like": q_like,
-            "q_tokens": q_tokens,
-            "token_count": len(q_tokens),
-            "book_title": book_title,
-            "volume": volume,
-            "limit": limit,
-            "offset": offset,
-        }
-        with get_psycopg_conn() as conn:
-            with conn.cursor() as cur:
-                cur.execute(POSTGRES_WEIGHTED_SEARCH_SQL, params)
-                fetched = cur.fetchall()
-
+    def _rows_to_citations(cls, fetched: List[Any]) -> Tuple[List[CitationSearchItem], int]:
         total_count = int(fetched[0]["total_count"]) if fetched else 0
         citations = [
             CitationSearchItem(
@@ -408,12 +576,87 @@ class DeterministicRijalSearchEngine:
         return citations, total_count
 
     @classmethod
+    def _search_postgres_psycopg(
+        cls,
+        q_norm: str,
+        q_like: str,
+        q_tokens: List[str],
+        q_primary_tokens: List[str],
+        book_title: Optional[str],
+        volume: Optional[str],
+        limit: int,
+        offset: int,
+    ) -> Tuple[List[CitationSearchItem], int]:
+        from backend.database import ensure_neon_search_schema, get_psycopg_conn
+
+        params = {
+            "q_norm": q_norm,
+            "q_like": q_like,
+            "q_tokens": q_tokens,
+            "token_count": len(q_tokens),
+            "q_primary_tokens": q_primary_tokens,
+            "primary_token_count": len(q_primary_tokens),
+            "book_title": book_title,
+            "volume": volume,
+            "limit": limit,
+            "offset": offset,
+        }
+        try:
+            with get_psycopg_conn() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(POSTGRES_WEIGHTED_SEARCH_SQL, params)
+                    fetched = cur.fetchall()
+            return cls._rows_to_citations(fetched)
+        except Exception as primary_exc:
+            logger.exception(
+                "Primary pg_trgm search query failed on Neon PostgreSQL (%s); "
+                "ensuring schema and falling back to standard deterministic SQL.",
+                primary_exc,
+            )
+            ensure_neon_search_schema(force=True)
+            # Retry once with primary query in case ensure_neon_search_schema just added pg_trgm / alias_norm
+            try:
+                with get_psycopg_conn() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(POSTGRES_WEIGHTED_SEARCH_SQL, params)
+                        fetched = cur.fetchall()
+                return cls._rows_to_citations(fetched)
+            except Exception as retry_exc:
+                logger.warning(
+                    "Primary pg_trgm search retry still failed (%s); executing zero-500 fallback query on narrator_refs.",
+                    retry_exc,
+                )
+                with get_psycopg_conn() as conn:
+                    with conn.cursor() as cur:
+                        cur.execute(POSTGRES_FALLBACK_SEARCH_SQL, params)
+                        fetched = cur.fetchall()
+                return cls._rows_to_citations(fetched)
+
+    @classmethod
+    def _convert_psycopg_sql_to_sqlalchemy(cls, sql_str: str) -> Any:
+        return text(
+            sql_str
+            .replace("%(q_norm)s", ":q_norm")
+            .replace("%(q_like)s", ":q_like")
+            .replace("%(q_tokens)s", ":q_tokens")
+            .replace("%(token_count)s", ":token_count")
+            .replace("%(q_primary_tokens)s", ":q_primary_tokens")
+            .replace("%(primary_token_count)s", ":primary_token_count")
+            .replace("%(book_title)s", ":book_title")
+            .replace("%(volume)s", ":volume")
+            .replace("%(limit)s", ":limit")
+            .replace("%(offset)s", ":offset")
+            .replace("%%", "%")
+        )
+
+    @classmethod
     def _search_sqlalchemy(
         cls,
         db: Optional[Session],
         q_norm: str,
         q_like: str,
         q_tokens: List[str],
+        q_primary_tokens: List[str],
         book_title: Optional[str],
         volume: Optional[str],
         limit: int,
@@ -430,52 +673,41 @@ class DeterministicRijalSearchEngine:
                 t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
                 for t in q_tokens
             ]
-            sa_sql = text(
-                POSTGRES_WEIGHTED_SEARCH_SQL
-                .replace("%(q_norm)s", ":q_norm")
-                .replace("%(q_like)s", ":q_like")
-                .replace("%(q_tokens)s", ":q_tokens")
-                .replace("%(token_count)s", ":token_count")
-                .replace("%(book_title)s", ":book_title")
-                .replace("%(volume)s", ":volume")
-                .replace("%(limit)s", ":limit")
-                .replace("%(offset)s", ":offset")
-                .replace("%%", "%")
-            )
-            res = db.execute(
-                sa_sql,
-                {
-                    "q_norm": q_norm,
-                    "q_like": q_like,
-                    "q_tokens": escaped_tokens,
-                    "token_count": len(escaped_tokens),
-                    "book_title": book_title,
-                    "volume": volume,
-                    "limit": limit,
-                    "offset": offset,
-                },
-            ).mappings().all()
-            total_count = int(res[0]["total_count"]) if res else 0
-            citations = [
-                CitationSearchItem(
-                    id=int(r["id"]),
-                    narrator_id=int(r["narrator_id"]) if r.get("narrator_id") is not None else None,
-                    book_title=r["book_title"],
-                    edition=r.get("edition"),
-                    volume=str(r["volume"]),
-                    page=str(r["page"]),
-                    entry_no=r.get("entry_no"),
-                    heading_display=r["heading_display"],
-                    body_display=r["body_display"],
-                    drive_url=r.get("drive_url"),
-                    match_score=float(r["match_score"]),
-                )
-                for r in res
+            escaped_primary = [
+                t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                for t in q_primary_tokens
             ]
-            return citations, total_count
+            sa_params = {
+                "q_norm": q_norm,
+                "q_like": q_like,
+                "q_tokens": escaped_tokens,
+                "token_count": len(escaped_tokens),
+                "q_primary_tokens": escaped_primary,
+                "primary_token_count": len(escaped_primary),
+                "book_title": book_title,
+                "volume": volume,
+                "limit": limit,
+                "offset": offset,
+            }
+            try:
+                sa_sql = cls._convert_psycopg_sql_to_sqlalchemy(POSTGRES_WEIGHTED_SEARCH_SQL)
+                res = db.execute(sa_sql, sa_params).mappings().all()
+                return cls._rows_to_citations(res)
+            except Exception as sa_exc:
+                logger.warning(
+                    "SQLAlchemy pg_trgm search failed (%s); falling back to standard narrator_refs SQL.",
+                    sa_exc,
+                )
+                try:
+                    db.rollback()
+                except Exception:
+                    pass
+                fallback_sql = cls._convert_psycopg_sql_to_sqlalchemy(POSTGRES_FALLBACK_SEARCH_SQL)
+                res = db.execute(fallback_sql, sa_params).mappings().all()
+                return cls._rows_to_citations(res)
 
         # Deterministic SQLite evaluation mirroring the exact 10.0x / 7.5x / 5.0x / 1.0x weights
-        alias_weights: Dict[int, float] = {}
+        alias_weights: Dict[str, float] = {}
         try:
             alias_rows = db.execute(
                 text("SELECT narrator_id, alias_norm FROM narrator_aliases WHERE alias_norm IS NOT NULL")
@@ -485,10 +717,7 @@ class DeterministicRijalSearchEngine:
                 nid = a_row.get("narrator_id")
                 if nid is None or not a_norm:
                     continue
-                try:
-                    nid_int = int(nid)
-                except (TypeError, ValueError):
-                    continue
+                nid_key = str(nid)
                 sim = _trigram_similarity(a_norm, q_norm)
                 if a_norm == q_norm:
                     w = 10.0
@@ -498,8 +727,8 @@ class DeterministicRijalSearchEngine:
                     w = 5.0 * max(sim, 0.35)
                 else:
                     w = 0.0
-                if w > alias_weights.get(nid_int, 0.0):
-                    alias_weights[nid_int] = w
+                if w > alias_weights.get(nid_key, 0.0):
+                    alias_weights[nid_key] = w
         except Exception:
             alias_weights = {}
 
@@ -525,15 +754,23 @@ class DeterministicRijalSearchEngine:
         for r in ref_rows:
             h_norm = r["heading_norm"] or ""
             b_norm = r["body_norm"] or ""
+            combined_norm = f"{h_norm} {b_norm}"
             stripped_h = _strip_leading_entry_number(h_norm)
             nid = r.get("narrator_id")
             nid_int = int(nid) if nid is not None else None
+            nid_key = str(nid) if nid is not None else None
 
             exact_score = 10.0 if (h_norm == q_norm or stripped_h == q_norm) else 0.0
-            alias_score = alias_weights.get(nid_int, 0.0) if nid_int is not None else 0.0
+            alias_score = alias_weights.get(nid_key, 0.0) if nid_key is not None else 0.0
 
             heading_phrase_score = (
-                7.5 if (q_norm in h_norm or _all_tokens_present(q_tokens, h_norm)) else 0.0
+                7.5
+                if (
+                    q_norm in h_norm
+                    or _all_tokens_present(q_tokens, h_norm)
+                    or (len(q_primary_tokens) >= 2 and _all_tokens_present(q_primary_tokens, h_norm))
+                )
+                else 0.0
             )
 
             h_sim = _trigram_similarity(h_norm, q_norm)
@@ -542,7 +779,11 @@ class DeterministicRijalSearchEngine:
             b_sim = _trigram_similarity(b_norm, q_norm)
             body_score = (
                 1.0 * max(b_sim, 0.25)
-                if (q_norm in b_norm or _all_tokens_present(q_tokens, b_norm) or b_sim >= 0.30)
+                if (
+                    q_norm in b_norm
+                    or _all_tokens_present(q_tokens, combined_norm)
+                    or b_sim >= 0.30
+                )
                 else 0.0
             )
 
@@ -586,7 +827,7 @@ class DeterministicRijalSearchEngine:
                 return [
                     IndexedBookSummary(
                         book_title=r["book_title"],
-                        volumes=[str(v) for v in (r["volumes"] or [])],
+                        volumes=_sort_volumes(list(r["volumes"] or [])),
                         total_entries=int(r["total_entries"]),
                     )
                     for r in rows
@@ -602,7 +843,7 @@ class DeterministicRijalSearchEngine:
             return [
                 IndexedBookSummary(
                     book_title=r["book_title"],
-                    volumes=[str(v) for v in (r["volumes"] or [])],
+                    volumes=_sort_volumes(list(r["volumes"] or [])),
                     total_entries=int(r["total_entries"]),
                 )
                 for r in rows
@@ -628,7 +869,7 @@ class DeterministicRijalSearchEngine:
         return [
             IndexedBookSummary(
                 book_title=bt,
-                volumes=sorted(info["volumes"]),
+                volumes=_sort_volumes(info["volumes"]),
                 total_entries=info["total_entries"],
             )
             for bt, info in sorted(grouped.items(), key=lambda kv: kv[0])

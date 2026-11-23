@@ -1,12 +1,29 @@
+import logging
+import uuid
 from typing import Optional
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
 
 from backend.database import get_db
 from backend.schemas.search import DeterministicSearchResponse
 from backend.services.search_engine import DeterministicRijalSearchEngine
 
+logger = logging.getLogger("rawihgrading.api.search")
 router = APIRouter()
+
+
+def _is_db_connectivity_error(exc: Exception) -> bool:
+    name = type(exc).__name__.lower()
+    msg = str(exc).lower()
+    return (
+        "operationalerror" in name
+        or "interfaceerror" in name
+        or "pooltimeout" in name
+        or "timeout" in msg
+        or "connection refused" in msg
+        or "server closed the connection" in msg
+        or "could not connect" in msg
+    )
 
 
 @router.get(
@@ -20,7 +37,7 @@ router = APIRouter()
     ),
 )
 def search_narrators_and_passages(
-    q: str = Query(..., description="Arabic narrator search query (normalized identically to ETL index)"),
+    q: str = Query(..., description="Arabic or Romanized narrator search query"),
     book_title: Optional[str] = Query(None, description="Optional exact book_title filter from GET /api/v1/books/indexed"),
     volume: Optional[str] = Query(None, description="Optional volume filter"),
     limit: int = Query(25, ge=1, le=100, description="Maximum citations to return"),
@@ -31,11 +48,39 @@ def search_narrators_and_passages(
     Executes a single weighted deterministic SQL query returning verbatim Arabic citations
     with exact book, volume, page, entry number, and Google Drive link provenance.
     """
-    return DeterministicRijalSearchEngine.search(
-        query=q,
-        book_title=book_title,
-        volume=volume,
-        limit=limit,
-        offset=offset,
-        db=db,
-    )
+    try:
+        return DeterministicRijalSearchEngine.search(
+            query=q,
+            book_title=book_title,
+            volume=volume,
+            limit=limit,
+            offset=offset,
+            db=db,
+        )
+    except HTTPException:
+        raise
+    except Exception as exc:
+        error_id = uuid.uuid4().hex[:10]
+        if _is_db_connectivity_error(exc):
+            logger.warning(
+                "Search DB connectivity error [%s] for q=%r book=%r vol=%r: %s",
+                error_id, q, book_title, volume, exc,
+            )
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=(
+                    f"Database is waking up or temporarily unreachable (ref: {error_id}). "
+                    "Please retry your search in a few seconds."
+                ),
+            )
+        logger.exception(
+            "Search query failed [%s] for q=%r book=%r vol=%r: %s",
+            error_id, q, book_title, volume, exc,
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=(
+                f"Search query failed [{type(exc).__name__}] (ref: {error_id}): "
+                f"{str(exc)[:220]}"
+            ),
+        )

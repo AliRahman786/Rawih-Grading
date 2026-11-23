@@ -43,6 +43,595 @@ def normalize_arabic(text: Optional[str]) -> str:
 
 
 # ==============================================================================
+# DETERMINISTIC ZERO-AI LATIN/ROMANIZED -> ARABIC HADITH NAME TRANSLITERATION
+# ==============================================================================
+_ARABIC_CHAR_RE = re.compile(r"[\u0600-\u06FF]")
+_LATIN_PREFIX_RE = re.compile(
+    r"^(?:al|el|ul|ar|as|ash|an|ad|at|az|ath|adh|al-)[\-\s']+",
+    re.IGNORECASE,
+)
+
+# Classical Hadith narrator names, patronymics, kunyahs, and nisbahs (normalized Arabic form)
+_RIJAL_LATIN_TO_ARABIC_LEXICON = {
+    # Patronymics & Kunyah particles
+    "ibn": "بن",
+    "bin": "بن",
+    "b": "بن",
+    "bint": "بنت",
+    "abu": "ابو",
+    "abi": "ابي",
+    "aba": "ابا",
+    "abou": "ابو",
+    "umm": "ام",
+    "um": "ام",
+    "abd": "عبد",
+    "abdul": "عبد ال",
+    "abdal": "عبد ال",
+    "abdullah": "عبد الله",
+    "abdallah": "عبد الله",
+    "abdurrahman": "عبد الرحمن",
+    "abdalrahman": "عبد الرحمن",
+    "abdulrahman": "عبد الرحمن",
+    "abdulaziz": "عبد العزيز",
+    "abdalaziz": "عبد العزيز",
+    "abdulmalik": "عبد الملك",
+    "abdalmalik": "عبد الملك",
+    "abdulwahhab": "عبد الوهاب",
+    "abdulkarim": "عبد الكريم",
+    "abdulrazzaq": "عبد الرزاق",
+    "abdurrazzaq": "عبد الرزاق",
+    "abdulhamid": "عبد الحميد",
+    "abdulmajid": "عبد المجيد",
+    "abdulwahid": "عبد الواحد",
+    "abdulsalam": "عبد السلام",
+    "allah": "الله",
+    "rahman": "الرحمن",
+    "rahim": "الرحيم",
+    "aziz": "العزيز",
+    "karim": "الكريم",
+    "wahhab": "الوهاب",
+    "razzaq": "الرزاق",
+    "hamid": "الحميد",
+    "majid": "المجيد",
+    "wahid": "الواحد",
+    "salam": "السلام",
+    "qadir": "القادر",
+    "latif": "اللطيف",
+    "samad": "الصمد",
+    "quddus": "القدوس",
+    "ghafur": "الغفور",
+    "ghaffar": "الغفار",
+    "jabbar": "الجبار",
+    "khaliq": "الخالق",
+    # Frequent classical Rijal given names
+    "muhammad": "محمد",
+    "mohammad": "محمد",
+    "mohammed": "محمد",
+    "mohamed": "محمد",
+    "ahmad": "احمد",
+    "ahmed": "احمد",
+    "mahmud": "محمود",
+    "ibrahim": "ابراهيم",
+    "ebrahim": "ابراهيم",
+    "ismail": "اسماعيل",
+    "ismaeel": "اسماعيل",
+    "ishaq": "اسحاق",
+    "ishaaq": "اسحاق",
+    "yaqub": "يعقوب",
+    "yusuf": "يوسف",
+    "yousuf": "يوسف",
+    "yunus": "يونس",
+    "musa": "موسي",
+    "mousa": "موسي",
+    "isa": "عيسي",
+    "eesa": "عيسي",
+    "harun": "هارون",
+    "dawud": "داود",
+    "daud": "داود",
+    "sulayman": "سليمان",
+    "suleiman": "سليمان",
+    "solaiman": "سليمان",
+    "yahya": "يحيي",
+    "zakariyya": "زكريا",
+    "zakariya": "زكريا",
+    "ayyub": "ايوب",
+    "ayub": "ايوب",
+    "nuh": "نوح",
+    "adam": "ادم",
+    "idris": "ادريس",
+    "salih": "صالح",
+    "saleh": "صالح",
+    "saalih": "صالح",
+    "shuayb": "شعيب",
+    "shuaib": "شعيب",
+    "hayyan": "حيان",
+    "hayan": "حيان",
+    "shammas": "شماس",
+    "shamas": "شماس",
+    "malik": "مالك",
+    "maalik": "مالك",
+    "anas": "انس",
+    "ali": "علي",
+    "aly": "علي",
+    "umar": "عمر",
+    "omar": "عمر",
+    "uthman": "عثمان",
+    "usman": "عثمان",
+    "osman": "عثمان",
+    "bakr": "بكر",
+    "hasan": "حسن",
+    "hassan": "حسان",
+    "husayn": "حسين",
+    "husain": "حسين",
+    "hussain": "حسين",
+    "hossein": "حسين",
+    "said": "سعيد",
+    "saeed": "سعيد",
+    "sad": "سعد",
+    "saad": "سعد",
+    "zayd": "زيد",
+    "zaid": "زيد",
+    "ziyad": "زياد",
+    "yazid": "يزيد",
+    "amr": "عمرو",
+    "amru": "عمرو",
+    "amir": "عامر",
+    "ammar": "عمار",
+    "imran": "عمران",
+    "sufyan": "سفيان",
+    "shubah": "شعبه",
+    "shuba": "شعبه",
+    "hammad": "حماد",
+    "hamad": "حماد",
+    "hisham": "هشام",
+    "hashim": "هاشم",
+    "khalid": "خالد",
+    "walid": "وليد",
+    "qasim": "قاسم",
+    "qays": "قيس",
+    "urwah": "عروه",
+    "urwa": "عروه",
+    "nafi": "نافع",
+    "qutaybah": "قتيبه",
+    "qutaiba": "قتيبه",
+    "waki": "وكيع",
+    "wakee": "وكيع",
+    "mansur": "منصور",
+    "masud": "مسعود",
+    "jabir": "جابر",
+    "jafar": "جعفر",
+    "jaafar": "جعفر",
+    "talhah": "طلحه",
+    "talha": "طلحه",
+    "zubayr": "زبير",
+    "zubair": "زبير",
+    "bilal": "بلال",
+    "salman": "سلمان",
+    "salim": "سالم",
+    "salama": "سلمه",
+    "salamah": "سلمه",
+    "hudhayfah": "حذيفه",
+    "hudhaifa": "حذيفه",
+    "muadh": "معاذ",
+    "muawiyah": "معاويه",
+    "ubadah": "عباده",
+    "ubayy": "ابي",
+    "ubayd": "عبيد",
+    "ubaydullah": "عبيد الله",
+    "thabit": "ثابت",
+    "mujahid": "مجاهد",
+    "ikrimah": "عكرمه",
+    "ikrima": "عكرمه",
+    "ata": "عطاء",
+    "ataa": "عطاء",
+    "tawus": "طاوس",
+    "qatadah": "قتاده",
+    "qatada": "قتاده",
+    "masruq": "مسروق",
+    "alqamah": "علقمه",
+    "alqama": "علقمه",
+    "aswad": "اسود",
+    "layth": "ليث",
+    "laith": "ليث",
+    "mubarak": "مبارك",
+    "mahdi": "مهدي",
+    "habib": "حبيب",
+    "hamzah": "حمزه",
+    "hamza": "حمزه",
+    "harith": "حارث",
+    "harithah": "حارثه",
+    "bishr": "بشر",
+    "fudayl": "فضيل",
+    "iyad": "عياض",
+    "ayyash": "عياش",
+    "aban": "ابان",
+    "afwan": "عفوان",
+    "affan": "عفان",
+    "abbas": "عباس",
+    "shihab": "شهاب",
+    "dinar": "دينار",
+    "uyaynah": "عيينه",
+    "uyayna": "عيينه",
+    "uyaina": "عيينه",
+    "hakim": "حكيم",
+    "hakam": "حكم",
+    "hatim": "حاتم",
+    "hibban": "حبان",
+    "khuzaymah": "خزيمه",
+    "main": "معين",
+    "maeen": "معين",
+    "hanbal": "حنبل",
+    "idris": "ادريس",
+    "hurayrah": "هريره",
+    "huraira": "هريره",
+    "darda": "درداء",
+    "dharr": "ذر",
+    "talib": "طالب",
+    "khalaf": "خلف",
+    "khaythamah": "خيثمه",
+    "makhramah": "مخرمه",
+    "rabiah": "ربيعه",
+    "rabia": "ربيعه",
+    "rabi": "ربيع",
+    "marwan": "مروان",
+    "maymun": "ميمون",
+    "maymunah": "ميمونه",
+    "aishah": "عائشه",
+    "aisha": "عائشه",
+    "hafsah": "حفصه",
+    "hafsa": "حفصه",
+    "fatimah": "فاطمه",
+    "fatima": "فاطمه",
+    "khadijah": "خديجه",
+    "zaynab": "زينب",
+    "asma": "اسماء",
+    "safiyyah": "صفيه",
+    "tamim": "تميم",
+    "tariq": "طارق",
+    "numan": "نعمان",
+    "badr": "بدر",
+    "bashir": "بشير",
+    "bukayr": "بكير",
+    "jarir": "جرير",
+    "junayd": "جنيد",
+    "hujr": "حجر",
+    "hajar": "حجر",
+    "hafs": "حفص",
+    "hanzalah": "حنظله",
+    "khallad": "خلاد",
+    "rawah": "روح",
+    "rawh": "روح",
+    "zuhayr": "زهير",
+    "zafar": "زفر",
+    "simak": "سماك",
+    "sinan": "سنان",
+    "suhayl": "سهيل",
+    "sharif": "شريف",
+    "sharik": "شريك",
+    "shaddad": "شداد",
+    "sadaqah": "صدقه",
+    "safwan": "صفوان",
+    "damrah": "ضمره",
+    "dahhak": "ضحاك",
+    "asim": "عاصم",
+    "atabah": "عتبه",
+    "utbah": "عتبه",
+    "uthaymin": "عثيمين",
+    "adi": "عدي",
+    "isamm": "عصام",
+    "isam": "عصام",
+    "atiyyah": "عطيه",
+    "uqbah": "عقبه",
+    "ghalib": "غالب",
+    "faraj": "فرج",
+    "fadl": "فضل",
+    "qabisah": "قبيصه",
+    "kathir": "كثير",
+    "kamil": "كامل",
+    "makhul": "مكحول",
+    "maamar": "معمر",
+    "mamar": "معمر",
+    "mughirah": "مغيره",
+    "muammal": "مؤمل",
+    "miskin": "مسكين",
+    "misar": "مسعر",
+    "musa": "موسي",
+    "musab": "مصعب",
+    "mutarrif": "مطرف",
+    "muhammad": "محمد",
+    "nadhr": "نضر",
+    "nadr": "نضر",
+    "nufayl": "نفيل",
+    "hashim": "هاشم",
+    "hilal": "هلال",
+    "wahb": "وهب",
+    "wahib": "وهيب",
+    "wuhayb": "وهيب",
+    "yaser": "ياسر",
+    "yasir": "ياسر",
+    "yaala": "يعلي",
+    "yala": "يعلي",
+    # Common Nisbahs & Titles (without leading ال; handled automatically when al- prefix present)
+    "samarkandi": "سمرقندي",
+    "samarqandi": "سمرقندي",
+    "bukhari": "بخاري",
+    "muslim": "مسلم",
+    "tirmidhi": "ترمذي",
+    "nasai": "نسائي",
+    "zuhri": "زهري",
+    "thawri": "ثوري",
+    "amash": "اعمش",
+    "shabi": "شعبي",
+    "nakhai": "نخعي",
+    "awzai": "اوزاعي",
+    "qattan": "قطان",
+    "madini": "مديني",
+    "madani": "مدني",
+    "makki": "مكي",
+    "kufi": "كوفي",
+    "basri": "بصري",
+    "shami": "شامي",
+    "misri": "مصري",
+    "baghdadi": "بغدادي",
+    "khurasani": "خراساني",
+    "nisaburi": "نيسابوري",
+    "marwazi": "مروزي",
+    "razi": "رازي",
+    "tabari": "طبري",
+    "qurtubi": "قرطبي",
+    "baghawi": "بغوي",
+    "hakim": "حاكم",
+    "bayhaqi": "بيهقي",
+    "daraqutni": "دارقطني",
+    "dhahabi": "ذهبي",
+    "mizzi": "مزي",
+    "asqalani": "عسقلاني",
+    "shafii": "شافعي",
+    "ashari": "اشعري",
+    "asbahi": "اصبحي",
+    "ansari": "انصاري",
+    "qurashi": "قرشي",
+    "tamimi": "تميمي",
+    "taymi": "تيمي",
+    "hilali": "هلالي",
+    "hamdani": "همداني",
+    "azdi": "ازدي",
+    "kindi": "كندي",
+    "thuqafi": "ثقفي",
+    "thaqafi": "ثقفي",
+    "fazari": "فزاري",
+    "ghifari": "غفاري",
+    "juhani": "جهني",
+    "muzani": "مزني",
+    "sulami": "سلمي",
+    "daws": "دوسي",
+    "dawsi": "دوسي",
+    "khuzai": "خزاعي",
+    "sakhtiyani": "سختياني",
+    "wasiti": "واسطي",
+    "jazari": "جزري",
+    "himsi": "حمصي",
+    "dimashqi": "دمشقي",
+    "yamani": "يماني",
+    "sanani": "صنعاني",
+    "andalusi": "اندلسي",
+    "balkhi": "بلخي",
+    "tustari": "تستري",
+    "jurjani": "جرجاني",
+    "harawi": "هروي",
+    "asbahani": "اصبهاني",
+    "isfahani": "اصفهاني",
+    "shirazi": "شيرازي",
+    "sijistani": "سجستاني",
+    "qazwini": "قزويني",
+    "harrani": "حراني",
+    "raqqi": "رقي",
+    "mawsili": "موصلي",
+    "siddiq": "صديق",
+    "faruq": "فاروق",
+    "zuraah": "زرعه",
+    "zurah": "زرعه",
+}
+
+_PHONETIC_DIGRAPHS = (
+    ("sh", "ش"),
+    ("th", "ث"),
+    ("dh", "ذ"),
+    ("kh", "خ"),
+    ("gh", "غ"),
+    ("ch", "ش"),
+    ("ph", "ف"),
+    ("aa", "ا"),
+    ("ee", "ي"),
+    ("oo", "و"),
+    ("ou", "و"),
+    ("ay", "ي"),
+    ("ai", "ي"),
+    ("aw", "و"),
+    ("iy", "ي"),
+    ("uw", "و"),
+)
+
+_PHONETIC_SINGLE = {
+    "a": "ا",
+    "b": "ب",
+    "c": "ك",
+    "d": "د",
+    "e": "ي",
+    "f": "ف",
+    "g": "ج",
+    "h": "ه",
+    "i": "ي",
+    "j": "ج",
+    "k": "ك",
+    "l": "ل",
+    "m": "م",
+    "n": "ن",
+    "o": "و",
+    "p": "ب",
+    "q": "ق",
+    "r": "ر",
+    "s": "س",
+    "t": "ت",
+    "u": "و",
+    "v": "ف",
+    "w": "و",
+    "x": "كس",
+    "y": "ي",
+    "z": "ز",
+}
+
+
+def has_arabic_script(text: Optional[str]) -> bool:
+    """Returns True if the text contains any Arabic Unicode characters."""
+    if not text:
+        return False
+    return bool(_ARABIC_CHAR_RE.search(text))
+
+
+def _strip_latin_diacritics(text: str) -> str:
+    """
+    Deterministically strips academic transliteration diacritics (e.g. Ṣāliḥ -> salih,
+    Ḥayyān -> hayyan, Muḥammad -> muhammad, Abū -> abu) without altering ASCII letters.
+    """
+    nfkd = unicodedata.normalize("NFKD", text)
+    no_marks = "".join(ch for ch in nfkd if not unicodedata.combining(ch))
+    # Remove Arabic ayn/hamza transliteration symbols (ʿ, ʾ, ‘, ’, ', `)
+    cleaned = re.sub(r"[\u02BF\u02BE\u2018\u2019'`ʼʻ]", "", no_marks)
+    return cleaned.lower()
+
+
+def _phonetic_latin_token_to_arabic(token: str) -> str:
+    """
+    Deterministic phonetic fallback for Romanized Arabic words not in the classical
+    Rijal lexicon. Collapses doubled consonants (Arabic shaddah is stripped in normalized
+    text) and omits internal short vowels (a/e/i/o/u) except at word boundaries or
+    when written as long digraphs (aa/ee/oo).
+    """
+    if not token:
+        return ""
+    # Collapse doubled consonants (e.g., shammas -> shamas, hayyan -> hayan)
+    collapsed = re.sub(r"([bcdfghjklmnpqrstvwxyz])\1+", r"\1", token)
+    out: List[str] = []
+    i = 0
+    n = len(collapsed)
+    while i < n:
+        matched_digraph = False
+        if i + 2 <= n:
+            pair = collapsed[i : i + 2]
+            for dg, ar in _PHONETIC_DIGRAPHS:
+                if pair == dg:
+                    out.append(ar)
+                    i += 2
+                    matched_digraph = True
+                    break
+        if matched_digraph:
+            continue
+
+        ch = collapsed[i]
+        # Short vowels in the middle of an Arabic word are usually diacritics (harakat),
+        # except leading 'a'/'i'/'u' (alef) or trailing 'a' (ه/ا) / 'i' (ي) / 'u' (و)
+        if ch in ("a", "e", "i", "o", "u"):
+            if i == 0:
+                out.append("ا")
+            elif i == n - 1:
+                if ch in ("i", "e"):
+                    out.append("ي")
+                elif ch in ("u", "o"):
+                    out.append("و")
+                elif ch == "a":
+                    out.append("ه")
+            # Skip internal single short vowels so 'salih' -> 'سلح', 'malik' -> 'ملك'
+            i += 1
+            continue
+
+        mapped = _PHONETIC_SINGLE.get(ch)
+        if mapped:
+            out.append(mapped)
+        i += 1
+
+    return "".join(out)
+
+
+def transliterate_latin_to_arabic(text: Optional[str]) -> str:
+    """
+    100% deterministic, zero-AI converter from English/academic Romanized Hadith narrator
+    names (e.g. 'Ṣāliḥ ibn Ḥayyān', 'Ibrahim ibn Shammas Abu Ishaq al-Samarkandi') into
+    normalized Arabic matching Neon PostgreSQL `heading_norm` / `body_norm`.
+    """
+    if not text:
+        return ""
+
+    ascii_lower = _strip_latin_diacritics(text)
+    # Keep hyphens inside al-X tokens; replace other punctuation with spaces
+    ascii_lower = re.sub(r"[^a-z0-9\-\s]", " ", ascii_lower)
+    raw_parts = [p.strip("-") for p in ascii_lower.split() if p.strip("-")]
+
+    arabic_tokens: List[str] = []
+    i = 0
+    while i < len(raw_parts):
+        part = raw_parts[i]
+
+        # Handle two-word compound forms like "abd allah" / "abd al rahman"
+        if part == "abd" and i + 1 < len(raw_parts):
+            nxt = raw_parts[i + 1]
+            nxt_stripped = _LATIN_PREFIX_RE.sub("", nxt)
+            compound = f"abd{nxt_stripped}"
+            if compound in _RIJAL_LATIN_TO_ARABIC_LEXICON:
+                arabic_tokens.append(_RIJAL_LATIN_TO_ARABIC_LEXICON[compound])
+                i += 2
+                continue
+            if nxt in ("al", "el", "ul") and i + 2 < len(raw_parts):
+                nxt2 = raw_parts[i + 2]
+                compound2 = f"abdal{nxt2}"
+                if compound2 in _RIJAL_LATIN_TO_ARABIC_LEXICON:
+                    arabic_tokens.append(_RIJAL_LATIN_TO_ARABIC_LEXICON[compound2])
+                    i += 3
+                    continue
+
+        # Handle standalone definite article ("al bukhari" -> "البخاري")
+        if part in ("al", "el", "ul") and i + 1 < len(raw_parts):
+            stem = raw_parts[i + 1]
+            ar_stem = _RIJAL_LATIN_TO_ARABIC_LEXICON.get(stem) or _phonetic_latin_token_to_arabic(stem)
+            if ar_stem:
+                arabic_tokens.append(ar_stem if ar_stem.startswith("ال") else f"ال{ar_stem}")
+            i += 2
+            continue
+
+        # Handle hyphenated definite article ("al-samarkandi" -> "السمرقندي")
+        has_al_prefix = False
+        stem = part
+        if "-" in part:
+            prefix, rest = part.split("-", 1)
+            if prefix in ("al", "el", "ul", "ar", "as", "ash", "an", "ad", "at", "az", "ath", "adh") and rest:
+                has_al_prefix = True
+                stem = rest.replace("-", "")
+            else:
+                stem = part.replace("-", "")
+
+        # Direct lexicon hit
+        if stem in _RIJAL_LATIN_TO_ARABIC_LEXICON:
+            mapped = _RIJAL_LATIN_TO_ARABIC_LEXICON[stem]
+            if has_al_prefix and not mapped.startswith("ال"):
+                mapped = f"ال{mapped}"
+            arabic_tokens.append(mapped)
+        elif part.replace("-", "") in _RIJAL_LATIN_TO_ARABIC_LEXICON:
+            arabic_tokens.append(_RIJAL_LATIN_TO_ARABIC_LEXICON[part.replace("-", "")])
+        elif stem.isdigit():
+            arabic_tokens.append(stem)
+        else:
+            ar_stem = _phonetic_latin_token_to_arabic(stem)
+            if ar_stem:
+                if has_al_prefix and not ar_stem.startswith("ال"):
+                    ar_stem = f"ال{ar_stem}"
+                arabic_tokens.append(ar_stem)
+
+        i += 1
+
+    return normalize_arabic(" ".join(arabic_tokens))
+
+
+# ==============================================================================
 # UNICODE REGEX DEFINITIONS FOR ARABIC SCRIPT NORMALIZATION
 # ==============================================================================
 

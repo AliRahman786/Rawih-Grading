@@ -327,3 +327,224 @@ def test_alembic_migration_006_is_non_destructive():
     assert "idx_alias_trgm" in source_text
     assert "idx_heading_trgm" in source_text
     assert "idx_body_trgm" in source_text
+
+
+def test_postgres_search_sql_type_safety_and_regex_validity():
+    """
+    Regression test for the live Render/Neon HTTP 500 error:
+    1) Prevents `operator does not exist: character varying = bigint` by ensuring
+       both sides of the narrator_aliases <-> narrator_refs join are cast to TEXT.
+    2) Prevents invalid PostgreSQL `\u0660` Unicode escape inside plain string literals.
+    3) Ensures both primary and zero-500 fallback SQL bind every expected parameter cleanly.
+    """
+    from backend.services.search_engine import (
+        POSTGRES_FALLBACK_SEARCH_SQL,
+        POSTGRES_WEIGHTED_SEARCH_SQL,
+        DeterministicRijalSearchEngine,
+    )
+
+    assert "a.narrator_id = r.narrator_id" not in POSTGRES_WEIGHTED_SEARCH_SQL
+    assert "CAST(na.narrator_id AS TEXT)" in POSTGRES_WEIGHTED_SEARCH_SQL
+    assert "CAST(r.narrator_id AS TEXT)" in POSTGRES_WEIGHTED_SEARCH_SQL
+    assert "\\u0660" not in POSTGRES_WEIGHTED_SEARCH_SQL
+    assert "\\u0660" not in POSTGRES_FALLBACK_SEARCH_SQL
+    assert "٠-٩" in POSTGRES_WEIGHTED_SEARCH_SQL
+    assert "٠-٩" in POSTGRES_FALLBACK_SEARCH_SQL
+
+    # Fallback SQL must NOT touch narrator_aliases or pg_trgm functions
+    assert "narrator_aliases" not in POSTGRES_FALLBACK_SEARCH_SQL
+    assert "similarity(" not in POSTGRES_FALLBACK_SEARCH_SQL
+    assert "word_similarity(" not in POSTGRES_FALLBACK_SEARCH_SQL
+
+    # Verify SQLAlchemy conversion replaces all psycopg pyformat placeholders
+    sa_primary = str(DeterministicRijalSearchEngine._convert_psycopg_sql_to_sqlalchemy(POSTGRES_WEIGHTED_SEARCH_SQL))
+    sa_fallback = str(DeterministicRijalSearchEngine._convert_psycopg_sql_to_sqlalchemy(POSTGRES_FALLBACK_SEARCH_SQL))
+    assert "%(" not in sa_primary
+    assert "%(" not in sa_fallback
+
+
+def test_deterministic_latin_to_arabic_search_matches_arabic_narrator_refs(db_session, client):
+    """
+    Verifies that English / academic transliterated queries (zero AI, 100% deterministic):
+      - 'Ṣāliḥ ibn Ḥayyān' -> 'صالح بن حيان'
+      - 'Ibrahim ibn Shammas Abu Ishaq al-Samarkandi' -> 'ابراهيم بن شماس ابو اسحاق السمرقندي'
+    find verbatim Arabic entries in `narrator_refs`, including when the kunyah/nisbah
+    appears in the body while the narrator's name appears in the heading.
+    """
+    from backend.services.arabic_normalizer import transliterate_latin_to_arabic
+
+    assert transliterate_latin_to_arabic("Ṣāliḥ ibn Ḥayyān") == "صالح بن حيان"
+    assert (
+        transliterate_latin_to_arabic("Ibrahim ibn Shammas Abu Ishaq al-Samarkandi")
+        == "ابراهيم بن شماس ابو اسحاق السمرقندي"
+    )
+    assert transliterate_latin_to_arabic("Mālik ibn Anas") == "مالك بن انس"
+
+    refs = [
+        NarratorRef(
+            book_title="التاريخالكبير",
+            volume="4",
+            page="289",
+            entry_no="2851",
+            heading_display="2851 - صَالِحُ بْنُ حَيَّانَ القُرَشِيُّ",
+            heading_norm=normalize_arabic("2851 - صَالِحُ بْنُ حَيَّانَ القُرَشِيُّ"),
+            body_display="سَمِعَ ابْنَ بُرَيْدَةَ، وَيُقَالُ فِيهِ نَظَرٌ.",
+            body_norm=normalize_arabic("سَمِعَ ابْنَ بُرَيْدَةَ، وَيُقَالُ فِيهِ نَظَرٌ."),
+            drive_url="https://drive.google.com/file/d/tarikh_v4/view",
+        ),
+        NarratorRef(
+            book_title="التاريخالكبير",
+            volume="2",
+            page="114",
+            entry_no="910",
+            heading_display="910 - إِبْرَاهِيمُ بْنُ شَمَّاسٍ السَّمَرْقَنْدِيُّ",
+            heading_norm=normalize_arabic("910 - إِبْرَاهِيمُ بْنُ شَمَّاسٍ السَّمَرْقَنْدِيُّ"),
+            body_display="أَبُو إِسْحَاقَ، سَمِعَ ابْنَ الْمُبَارَكِ، قَتَلَهُ التُّرْكُ.",
+            body_norm=normalize_arabic("أَبُو إِسْحَاقَ، سَمِعَ ابْنَ الْمُبَارَكِ، قَتَلَهُ التُّرْكُ."),
+            drive_url="https://drive.google.com/file/d/tarikh_v2/view",
+        ),
+        NarratorRef(
+            book_title="التاريخالكبير",
+            volume="10",
+            page="12",
+            entry_no="100",
+            heading_display="100 - راوٍ آخر",
+            heading_norm=normalize_arabic("100 - راوٍ آخر"),
+            body_display="نص لا علاقة له بالبحث.",
+            body_norm=normalize_arabic("نص لا علاقة له بالبحث."),
+        ),
+    ]
+    db_session.add_all(refs)
+    db_session.commit()
+
+    # 1. Academic transliteration with diacritics: Ṣāliḥ ibn Ḥayyān
+    r1 = client.get("/api/v1/search", params={"q": "Ṣāliḥ ibn Ḥayyān"})
+    assert r1.status_code == 200
+    d1 = r1.json()
+    assert d1["normalized_query"] == "صالح بن حيان"
+    assert d1["total_count"] >= 1
+    assert d1["citations"][0]["entry_no"] == "2851"
+    assert "صَالِحُ بْنُ حَيَّانَ" in d1["citations"][0]["heading_display"]
+
+    # 2. Long Romanized biography query split across heading + body
+    r2 = client.get(
+        "/api/v1/search",
+        params={"q": "Ibrahim ibn Shammas Abu Ishaq al-Samarkandi"},
+    )
+    assert r2.status_code == 200
+    d2 = r2.json()
+    assert d2["normalized_query"] == "ابراهيم بن شماس ابو اسحاق السمرقندي"
+    assert d2["total_count"] >= 1
+    assert d2["citations"][0]["entry_no"] == "910"
+    assert "إِبْرَاهِيمُ بْنُ شَمَّاسٍ" in d2["citations"][0]["heading_display"]
+
+    # 3. Natural numeric volume ordering ([2, 4, 10] instead of [10, 2, 4])
+    books = client.get("/api/v1/books/indexed").json()
+    tarikh = next(b for b in books if b["book_title"] == "التاريخالكبير")
+    assert tarikh["volumes"] == ["2", "4", "10"]
+
+
+def test_psycopg_search_falls_back_gracefully_instead_of_http_500(monkeypatch):
+    """
+    Verifies that if POSTGRES_WEIGHTED_SEARCH_SQL ever fails on a degraded database
+    (e.g. missing pg_trgm permissions), `_search_postgres_psycopg` automatically falls
+    back to `POSTGRES_FALLBACK_SEARCH_SQL` and returns valid citations instead of HTTP 500.
+    """
+    from contextlib import contextmanager
+    from backend import database as db_mod
+    from backend.services.search_engine import (
+        POSTGRES_FALLBACK_SEARCH_SQL,
+        POSTGRES_WEIGHTED_SEARCH_SQL,
+        DeterministicRijalSearchEngine,
+    )
+
+    executed_queries = []
+
+    class _FakeCursor:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def execute(self, sql, params):
+            executed_queries.append(sql)
+            if sql == POSTGRES_WEIGHTED_SEARCH_SQL:
+                raise RuntimeError("simulated pg_trgm failure")
+
+        def fetchall(self):
+            return [
+                {
+                    "id": 42,
+                    "narrator_id": None,
+                    "book_title": "التاريخالكبير",
+                    "edition": None,
+                    "volume": "4",
+                    "page": "289",
+                    "entry_no": "2851",
+                    "heading_display": "صالح بن حيان",
+                    "body_display": "سمع ابن بريدة",
+                    "drive_url": None,
+                    "match_score": 10.0,
+                    "total_count": 1,
+                }
+            ]
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCursor()
+
+    @contextmanager
+    def _fake_get_conn():
+        yield _FakeConn()
+
+    monkeypatch.setattr(db_mod, "get_psycopg_conn", _fake_get_conn)
+    monkeypatch.setattr(db_mod, "ensure_neon_search_schema", lambda force=False: {"status": "ok"})
+
+    citations, total = DeterministicRijalSearchEngine._search_postgres_psycopg(
+        q_norm="صالح بن حيان",
+        q_like="%صالح بن حيان%",
+        q_tokens=["صالح", "حيان"],
+        q_primary_tokens=["صالح", "حيان"],
+        book_title=None,
+        volume=None,
+        limit=25,
+        offset=0,
+    )
+    assert total == 1
+    assert len(citations) == 1
+    assert citations[0].heading_display == "صالح بن حيان"
+    assert POSTGRES_FALLBACK_SEARCH_SQL in executed_queries
+
+
+def test_search_endpoint_returns_clear_structured_errors_on_failure(client, monkeypatch):
+    """
+    Verifies GET /api/v1/search returns clear, actionable error responses with correlation ref IDs:
+    - HTTP 503 when DB connectivity/wakeup times out
+    - HTTP 500 with exception class & message summary (never silent null details) on unexpected SQL errors
+    """
+    from backend.services.search_engine import DeterministicRijalSearchEngine
+
+    class OperationalError(Exception):
+        pass
+
+    def _raise_timeout(**kwargs):
+        raise OperationalError("connection timeout while waking Neon compute")
+
+    monkeypatch.setattr(DeterministicRijalSearchEngine, "search", classmethod(lambda cls, **kw: _raise_timeout(**kw)))
+    r503 = client.get("/api/v1/search", params={"q": "مالك"})
+    assert r503.status_code == 503
+    body_503 = r503.json()
+    assert "waking up" in body_503["error"]["message"].lower()
+    assert "ref:" in body_503["error"]["message"]
+
+    def _raise_sql_bug(**kwargs):
+        raise ValueError("simulated SQL schema mismatch")
+
+    monkeypatch.setattr(DeterministicRijalSearchEngine, "search", classmethod(lambda cls, **kw: _raise_sql_bug(**kw)))
+    r500 = client.get("/api/v1/search", params={"q": "مالك"})
+    assert r500.status_code == 500
+    body_500 = r500.json()
+    assert "ValueError" in body_500["error"]["message"]
+    assert "simulated SQL schema mismatch" in body_500["error"]["message"]
+    assert "ref:" in body_500["error"]["message"]

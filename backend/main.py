@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from backend.api.v1.endpoints import admin_web
 from backend.api.v1.router import api_v1_router
 from backend.config import get_settings
-from backend.database import SessionLocal, check_db_connection, close_db_pool
+from backend.database import SessionLocal, check_db_connection, close_db_pool, ensure_neon_search_schema
 from backend.logging_config import setup_logging
 from backend.schemas.error import ErrorDetail, ErrorResponse
 from backend.schemas.health import HealthResponse
@@ -83,6 +83,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     is_db_ready = check_db_connection()
     if is_db_ready:
         logger.info("PostgreSQL database connection verified successfully")
+        ensure_neon_search_schema()
         _bootstrap_admin_user()
         try:
             from backend.workers.tasks import recover_incomplete_jobs
@@ -185,16 +186,23 @@ async def validation_exception_handler(request: Request, exc: RequestValidationE
 @app.exception_handler(Exception)
 async def generic_exception_handler(request: Request, exc: Exception) -> JSONResponse:
     """
-    Catches unhandled errors, logs complete stack trace, and hides internal details in production.
+    Catches unhandled errors, logs complete stack trace with a correlation error_id,
+    and returns structured safe diagnostics instead of an opaque silent failure.
     """
+    error_id = uuid.uuid4().hex[:10]
     logger.error(
-        f"Unhandled server error on {request.method} {request.url.path}: {exc}",
+        f"Unhandled server error [{error_id}] on {request.method} {request.url.path}: {exc}",
         exc_info=True
     )
     error_response = ErrorResponse(
         error=ErrorDetail(
             code="INTERNAL_SERVER_ERROR",
-            message="An unexpected internal server error occurred."
+            message=f"An unexpected server error occurred ({type(exc).__name__}, ref: {error_id}).",
+            details={
+                "error_id": error_id,
+                "error_type": type(exc).__name__,
+                "path": request.url.path,
+            },
         )
     )
     return JSONResponse(

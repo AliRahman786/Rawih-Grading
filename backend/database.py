@@ -123,11 +123,17 @@ def get_psycopg_pool() -> Optional["ConnectionPool"]:
 def get_psycopg_conn():
     """
     Yields a healthy psycopg v3 connection from the pool, automatically retrying once
-    if Neon was waking from scale-to-zero suspension.
+    ONLY on transient connection errors (e.g. Neon scale-to-zero wakeup) — never masking
+    or redundantly retrying SQL syntax/schema errors.
     """
     pool = get_psycopg_pool()
     if pool is None:
         raise RuntimeError("psycopg v3 connection pool is not available for the current database configuration.")
+
+    transient_errors = (
+        psycopg.OperationalError,
+        psycopg.InterfaceError,
+    ) if psycopg is not None else ()
 
     last_exc: Optional[Exception] = None
     for attempt in range(2):
@@ -135,7 +141,7 @@ def get_psycopg_conn():
             with pool.connection(timeout=30.0) as conn:
                 yield conn
                 return
-        except Exception as exc:
+        except transient_errors as exc:
             last_exc = exc
             if attempt == 0:
                 logger.warning("Neon connection interrupted (scale-to-zero wakeup?); retrying once: %s", exc)
@@ -144,6 +150,60 @@ def get_psycopg_conn():
             raise
     if last_exc is not None:
         raise last_exc
+
+
+_neon_schema_ensured = False
+_neon_schema_lock = threading.Lock()
+
+
+def ensure_neon_search_schema(force: bool = False) -> dict:
+    """
+    Idempotently ensures Neon PostgreSQL has the pg_trgm extension,
+    narrator_aliases.alias_norm/alias_display columns, and GIN trigram indexes.
+    Non-destructive: never drops tables or alters existing rows.
+    """
+    global _neon_schema_ensured
+    if _neon_schema_ensured and not force:
+        return {"status": "already_verified"}
+
+    pool = get_psycopg_pool()
+    if pool is None:
+        return {"status": "skipped_non_postgres"}
+
+    ddl_statements = [
+        ("pg_trgm_extension", "CREATE EXTENSION IF NOT EXISTS pg_trgm;"),
+        ("alias_display_col", "ALTER TABLE IF EXISTS narrator_aliases ADD COLUMN IF NOT EXISTS alias_display TEXT;"),
+        ("alias_norm_col", "ALTER TABLE IF EXISTS narrator_aliases ADD COLUMN IF NOT EXISTS alias_norm TEXT;"),
+        ("idx_alias_trgm", "CREATE INDEX IF NOT EXISTS idx_alias_trgm ON narrator_aliases USING GIN (alias_norm gin_trgm_ops);"),
+        ("idx_heading_trgm", "CREATE INDEX IF NOT EXISTS idx_heading_trgm ON narrator_refs USING GIN (heading_norm gin_trgm_ops);"),
+        ("idx_body_trgm", "CREATE INDEX IF NOT EXISTS idx_body_trgm ON narrator_refs USING GIN (body_norm gin_trgm_ops);"),
+        ("idx_heading_eq", "CREATE INDEX IF NOT EXISTS idx_narrator_refs_heading_norm_eq ON narrator_refs (heading_norm);"),
+        ("idx_alias_eq", "CREATE INDEX IF NOT EXISTS idx_narrator_aliases_norm_eq ON narrator_aliases (alias_norm);"),
+    ]
+
+    applied = []
+    warnings = []
+    with _neon_schema_lock:
+        if _neon_schema_ensured and not force:
+            return {"status": "already_verified"}
+        try:
+            with get_psycopg_conn() as conn:
+                for label, stmt in ddl_statements:
+                    try:
+                        with conn.cursor() as cur:
+                            cur.execute(stmt)
+                        conn.commit()
+                        applied.append(label)
+                    except Exception as stmt_exc:
+                        conn.rollback()
+                        warnings.append(f"{label}: {stmt_exc}")
+                        logger.warning("Neon schema ensure step '%s' skipped: %s", label, stmt_exc)
+            _neon_schema_ensured = True
+            logger.info("Neon search schema ensured: applied=%s warnings=%s", applied, warnings)
+            return {"status": "ok", "applied": applied, "warnings": warnings}
+        except Exception as exc:
+            logger.warning("Neon search schema ensure failed: %s", exc)
+            return {"status": "error", "error": str(exc)}
 
 
 def close_db_pool() -> None:

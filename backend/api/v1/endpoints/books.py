@@ -87,7 +87,27 @@ def list_books(
 def list_indexed_books(
     db: Session = Depends(get_db),
 ) -> List[IndexedBookSummary]:
-    return DeterministicRijalSearchEngine.list_indexed_books(db=db)
+    try:
+        return DeterministicRijalSearchEngine.list_indexed_books(db=db)
+    except HTTPException:
+        raise
+    except Exception as exc:
+        import logging
+        import uuid
+        error_id = uuid.uuid4().hex[:10]
+        logging.getLogger("rawihgrading.api.books").exception(
+            "Failed to list indexed books [%s]: %s", error_id, exc
+        )
+        msg = str(exc).lower()
+        if any(k in msg for k in ("timeout", "connection", "closed")):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail=f"Database temporarily unreachable while loading indexed books (ref: {error_id}). Please retry.",
+            )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to load indexed books [{type(exc).__name__}] (ref: {error_id}): {str(exc)[:200]}",
+        )
 
 
 @router.get(
