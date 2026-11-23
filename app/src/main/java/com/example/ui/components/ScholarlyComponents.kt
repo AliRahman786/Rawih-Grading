@@ -1,5 +1,6 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -10,20 +11,34 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.Evaluation
 import com.example.model.EvaluationType
 import com.example.model.Language
+import com.example.service.ModelDownloadStatus
+import com.example.service.OfflineTargetLanguage
+import com.example.service.OfflineTranslator
 import com.example.ui.theme.*
 import com.example.util.AppStrings
+import kotlinx.coroutines.launch
 
 @Composable
 fun GradeBadge(
@@ -235,16 +250,27 @@ fun EvaluationItemCard(
             .border(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.35f), RoundedCornerShape(8.dp))
             .padding(14.dp)
         ) {
-          Text(
-            text = evaluation.statementArabic,
-            style = MaterialTheme.typography.bodyLarge.copy(
-              fontFamily = FontFamily.Serif,
-              lineHeight = 28.sp
-            ),
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-          )
+          CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+            Text(
+              text = evaluation.statementArabic,
+              style = MaterialTheme.typography.bodyLarge.copy(
+                fontFamily = FontFamily.Serif,
+                lineHeight = 28.sp
+              ),
+              fontWeight = FontWeight.Bold,
+              color = MaterialTheme.colorScheme.onSurface
+            )
+          }
         }
+      }
+
+      // 100% Offline On-Demand ML Kit Translation (English LTR & Urdu RTL) directly below verbatim Arabic
+      if (evaluation.statementArabic.isNotBlank()) {
+        OfflineTranslationPanel(
+          sourceArabicText = evaluation.statementArabic,
+          cardKey = "eval_${evaluation.id}",
+          language = language
+        )
       }
 
       // Translations Section (English & Roman Urdu translations clearly distinguished from original Arabic)
@@ -656,4 +682,298 @@ fun PdfPageViewerDialog(
     }
   )
 }
+
+/**
+ * 100% Offline On-Demand Translation Trigger Buttons & Dedicated Output Panel (Google ML Kit).
+ *
+ * Always rendered BELOW verbatim Arabic text and exact citation badges so primary source text
+ * is never overwritten or obscured. Enforces LTR layout for English and RTL layout for Urdu (اردو).
+ */
+@Composable
+fun OfflineTranslationPanel(
+  sourceArabicText: String,
+  cardKey: String,
+  language: Language,
+  modifier: Modifier = Modifier
+) {
+  val cleanSource = remember(sourceArabicText) { sourceArabicText.trim() }
+  if (cleanSource.isEmpty()) return
+
+  val coroutineScope = rememberCoroutineScope()
+  val modelDownloadMap by OfflineTranslator.modelDownloadStatus.collectAsState()
+
+  var activeTarget by remember(cardKey, cleanSource) { mutableStateOf<OfflineTargetLanguage?>(null) }
+  var loadingTarget by remember(cardKey, cleanSource) { mutableStateOf<OfflineTargetLanguage?>(null) }
+  var errorMessage by remember(cardKey, cleanSource) { mutableStateOf<String?>(null) }
+  var translatedCache by remember(cardKey, cleanSource) {
+    mutableStateOf(
+      buildMap {
+        OfflineTranslator.getCachedTranslation(cleanSource, OfflineTargetLanguage.ENGLISH)
+          ?.let { put(OfflineTargetLanguage.ENGLISH, it) }
+        OfflineTranslator.getCachedTranslation(cleanSource, OfflineTargetLanguage.URDU)
+          ?.let { put(OfflineTargetLanguage.URDU, it) }
+      }
+    )
+  }
+
+  fun requestOfflineTranslation(target: OfflineTargetLanguage, forceRetry: Boolean = false) {
+    if (!forceRetry && activeTarget == target && loadingTarget == null && errorMessage == null) {
+      // Toggle panel closed when tapping already-active language button (keeps cache warm)
+      activeTarget = null
+      return
+    }
+
+    activeTarget = target
+    errorMessage = null
+
+    val existing = translatedCache[target] ?: OfflineTranslator.getCachedTranslation(cleanSource, target)
+    if (!forceRetry && !existing.isNullOrBlank()) {
+      translatedCache = translatedCache + (target to existing)
+      loadingTarget = null
+      return
+    }
+
+    loadingTarget = target
+    coroutineScope.launch {
+      val result = OfflineTranslator.translateFromArabic(cleanSource, target)
+      result.fold(
+        onSuccess = { translated ->
+          translatedCache = translatedCache + (target to translated)
+          if (activeTarget == target) {
+            loadingTarget = null
+            errorMessage = null
+          }
+        },
+        onFailure = { error ->
+          if (activeTarget == target) {
+            loadingTarget = null
+            errorMessage = error.message ?: "Offline translation failed."
+          }
+        }
+      )
+    }
+  }
+
+  Column(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("offline_translation_panel_$cardKey"),
+    verticalArrangement = Arrangement.spacedBy(8.dp)
+  ) {
+    Row(
+      modifier = Modifier.fillMaxWidth(),
+      horizontalArrangement = Arrangement.spacedBy(8.dp),
+      verticalAlignment = Alignment.CenterVertically
+    ) {
+      OfflineTranslateActionButton(
+        label = if (language == Language.ARABIC) "ترجمة إنجليزية" else "Translate to English",
+        shortLabel = "English",
+        isSelected = activeTarget == OfflineTargetLanguage.ENGLISH,
+        isLoading = loadingTarget == OfflineTargetLanguage.ENGLISH,
+        modifier = Modifier
+          .weight(1f)
+          .heightIn(min = 48.dp)
+          .testTag("offline_translate_en_$cardKey"),
+        onClick = { requestOfflineTranslation(OfflineTargetLanguage.ENGLISH) }
+      )
+
+      OfflineTranslateActionButton(
+        label = "اردو (Urdu)",
+        shortLabel = "اردو (Urdu)",
+        isSelected = activeTarget == OfflineTargetLanguage.URDU,
+        isLoading = loadingTarget == OfflineTargetLanguage.URDU,
+        modifier = Modifier
+          .weight(1f)
+          .heightIn(min = 48.dp)
+          .testTag("offline_translate_ur_$cardKey"),
+        onClick = { requestOfflineTranslation(OfflineTargetLanguage.URDU) }
+      )
+    }
+
+    val currentTarget = activeTarget
+    if (currentTarget != null) {
+      val currentLoading = loadingTarget == currentTarget
+      val currentTranslation = translatedCache[currentTarget]
+      val downloadState = modelDownloadMap[currentTarget]
+
+      Surface(
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("offline_translation_output_${currentTarget.mlKitCode}_$cardKey"),
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
+        border = BorderStroke(
+          width = 1.dp,
+          color = if (errorMessage != null) CriticismCrimson.copy(alpha = 0.5f) else ElegantGold.copy(alpha = 0.45f)
+        )
+      ) {
+        Column(
+          modifier = Modifier
+            .fillMaxWidth()
+            .padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Row(
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+              Icon(
+                imageVector = Icons.Default.Translate,
+                contentDescription = null,
+                tint = ElegantGold,
+                modifier = Modifier.size(16.dp)
+              )
+              Text(
+                text = if (currentTarget == OfflineTargetLanguage.URDU) {
+                  "اردو ترجمہ • Offline ML Kit"
+                } else {
+                  "English Translation • Offline ML Kit"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = ElegantGold
+              )
+            }
+
+            Surface(
+              shape = RoundedCornerShape(4.dp),
+              color = VerifiedEmerald.copy(alpha = 0.16f)
+            ) {
+              Text(
+                text = "100% On-Device",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = VerifiedEmerald,
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+              )
+            }
+          }
+
+          when {
+            currentLoading -> {
+              Row(
+                modifier = Modifier
+                  .fillMaxWidth()
+                  .padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+              ) {
+                CircularProgressIndicator(
+                  modifier = Modifier.size(18.dp),
+                  strokeWidth = 2.dp,
+                  color = ElegantGold
+                )
+                Text(
+                  text = if (downloadState == ModelDownloadStatus.DOWNLOADING) {
+                    "Downloading offline ${currentTarget.displayName} language pack (one-time)..."
+                  } else {
+                    "Translating offline into ${currentTarget.displayName}..."
+                  },
+                  style = MaterialTheme.typography.bodySmall,
+                  color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+              }
+            }
+
+            errorMessage != null -> {
+              Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                  text = errorMessage.orEmpty(),
+                  style = MaterialTheme.typography.bodySmall,
+                  color = CriticismCrimson
+                )
+                OutlinedButton(
+                  onClick = { requestOfflineTranslation(currentTarget, forceRetry = true) },
+                  modifier = Modifier
+                    .heightIn(min = 48.dp)
+                    .testTag("offline_translate_retry_$cardKey"),
+                  border = BorderStroke(1.dp, ElegantGold.copy(alpha = 0.7f))
+                ) {
+                  Icon(Icons.Default.Refresh, contentDescription = "Retry offline translation", tint = ElegantGold, modifier = Modifier.size(16.dp))
+                  Spacer(modifier = Modifier.width(6.dp))
+                  Text("Retry Download & Translate", color = ElegantGold, style = MaterialTheme.typography.labelMedium)
+                }
+              }
+            }
+
+            !currentTranslation.isNullOrBlank() -> {
+              val targetDirection = if (currentTarget.isRtl) LayoutDirection.Rtl else LayoutDirection.Ltr
+              CompositionLocalProvider(LocalLayoutDirection provides targetDirection) {
+                Text(
+                  text = currentTranslation,
+                  modifier = Modifier.fillMaxWidth(),
+                  textAlign = TextAlign.Start,
+                  style = if (currentTarget.isRtl) {
+                    MaterialTheme.typography.bodyMedium.copy(
+                      fontFamily = FontFamily.Serif,
+                      lineHeight = 28.sp
+                    )
+                  } else {
+                    MaterialTheme.typography.bodyMedium.copy(
+                      lineHeight = 22.sp
+                    )
+                  },
+                  color = MaterialTheme.colorScheme.onSurface
+                )
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+@Composable
+private fun OfflineTranslateActionButton(
+  label: String,
+  shortLabel: String,
+  isSelected: Boolean,
+  isLoading: Boolean,
+  onClick: () -> Unit,
+  modifier: Modifier = Modifier
+) {
+  OutlinedButton(
+    onClick = onClick,
+    modifier = modifier,
+    shape = RoundedCornerShape(8.dp),
+    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+    border = BorderStroke(
+      width = if (isSelected) 1.5.dp else 1.dp,
+      color = if (isSelected) ElegantGold else MaterialTheme.colorScheme.outline.copy(alpha = 0.55f)
+    ),
+    colors = ButtonDefaults.outlinedButtonColors(
+      containerColor = if (isSelected) ElegantGold.copy(alpha = 0.16f) else Color.Transparent,
+      contentColor = if (isSelected) ElegantGold else MaterialTheme.colorScheme.onSurface
+    )
+  ) {
+    if (isLoading) {
+      CircularProgressIndicator(
+        modifier = Modifier.size(15.dp),
+        strokeWidth = 2.dp,
+        color = ElegantGold
+      )
+    } else {
+      Icon(
+        imageVector = Icons.Default.Translate,
+        contentDescription = label,
+        tint = if (isSelected) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant,
+        modifier = Modifier.size(16.dp)
+      )
+    }
+    Spacer(modifier = Modifier.width(6.dp))
+    Text(
+      text = shortLabel,
+      style = MaterialTheme.typography.labelMedium,
+      fontWeight = if (isSelected) FontWeight.Bold else FontWeight.SemiBold,
+      maxLines = 1
+    )
+  }
+}
+
 

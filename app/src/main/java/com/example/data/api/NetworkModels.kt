@@ -323,7 +323,7 @@ data class ApiPdfPageView(
 @JsonClass(generateAdapter = true)
 data class GeminiConnectDto(
   @param:Json(name = "api_key") val apiKey: String,
-  @param:Json(name = "model_name") val modelName: String? = "gemini-2.5-flash"
+  @param:Json(name = "model_name") val modelName: String? = "gemini-3.5-flash"
 )
 
 @JsonClass(generateAdapter = true)

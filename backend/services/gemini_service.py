@@ -24,13 +24,10 @@ from backend.schemas.gemini import (
 logger = logging.getLogger("rawihgrading.gemini")
 
 SUPPORTED_MODELS = [
-    "gemini-2.5-flash",
-    "gemini-1.5-flash",
-    "gemini-1.5-pro",
-    "gemini-2.0-flash"
+    "gemini-3.5-flash",
 ]
 
-DEFAULT_MODEL = "gemini-2.5-flash"
+DEFAULT_MODEL = "gemini-3.5-flash"
 
 SYSTEM_INSTRUCTION_SCHOLARLY_BOUNDARY = (
     "You are an academic Islamic Hadith and Rijal research assistant in the RawihGrading system. "
@@ -189,11 +186,29 @@ class GeminiIntegrationService:
             if model_name in SUPPORTED_MODELS:
                 sess.selected_model = model_name
             else:
-                logger.warning("Unsupported model '%s', falling back to %s", model_name, DEFAULT_MODEL)
+                logger.warning("Unsupported model '%s', enforcing %s", model_name, DEFAULT_MODEL)
                 sess.selected_model = DEFAULT_MODEL
+        else:
+            sess.selected_model = DEFAULT_MODEL
 
-        logger.info("Connected Gemini BYOK for session '%s' with masked key: %s", sess.session_id, mask_api_key(clean_key))
+        logger.info("Connected Gemini BYOK for session '%s' with masked key: %s (model=%s)", sess.session_id, mask_api_key(clean_key), sess.selected_model)
         return cls.get_status(sess.session_id)
+
+    @classmethod
+    def create_dynamic_client(cls, api_key: str, model_name: str = DEFAULT_MODEL) -> Dict[str, str]:
+        """
+        Builds a dynamic per-request Gemini client configuration strictly bound to
+        `gemini-3.5-flash` using the user's BYOK API key provided from Settings.
+        """
+        clean_key = (api_key or "").strip()
+        if not clean_key:
+            raise ValueError("A non-empty user Gemini API key is required.")
+        target_model = model_name.strip() if model_name and model_name.strip() in SUPPORTED_MODELS else DEFAULT_MODEL
+        return {
+            "api_key": clean_key,
+            "model": target_model,
+            "endpoint": f"https://generativelanguage.googleapis.com/v1beta/models/{target_model}:generateContent",
+        }
 
     @classmethod
     def disconnect(cls, session_id: str) -> GeminiStatusResponse:
@@ -211,7 +226,7 @@ class GeminiIntegrationService:
     @classmethod
     def select_model(cls, model_name: str, session_id: str) -> GeminiStatusResponse:
         """
-        Updates the active Gemini model for the user's session.
+        Updates the active Gemini model for the user's session (exclusively gemini-3.5-flash).
         """
         if model_name not in SUPPORTED_MODELS:
             raise ValueError(f"Model '{model_name}' is not supported. Choose from: {SUPPORTED_MODELS}")
@@ -276,8 +291,10 @@ class GeminiIntegrationService:
                 sess.failed_requests += 1
             return res
 
-        # Production REST call to Gemini — API key passed in x-goog-api-key header, NEVER in URL
-        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{sess.selected_model}:generateContent"
+        # Production REST call to Gemini — API key passed dynamically in x-goog-api-key header, NEVER in URL
+        client_cfg = cls.create_dynamic_client(decrypted_key, DEFAULT_MODEL)
+        sess.selected_model = client_cfg["model"]
+        endpoint = client_cfg["endpoint"]
         payload = {
             "contents": [{
                 "parts": [{"text": "Ping: Verify RawihGrading backend connectivity. Respond with 'OK'."}]
@@ -390,7 +407,9 @@ class GeminiIntegrationService:
             sess.estimated_completion_tokens += len(res_text.split()) * 2
             return res_text
 
-        endpoint = f"https://generativelanguage.googleapis.com/v1beta/models/{sess.selected_model}:generateContent"
+        client_cfg = cls.create_dynamic_client(decrypted_key, DEFAULT_MODEL)
+        sess.selected_model = client_cfg["model"]
+        endpoint = client_cfg["endpoint"]
         payload = {
             "contents": [
                 {

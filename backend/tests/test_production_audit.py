@@ -137,7 +137,7 @@ class TestProductionReadinessAudit(unittest.TestCase):
         session_a = "user_researcher_a"
         session_b = "user_researcher_b"
         raw_key = "AIzaSyAuditValidKey1234567890"
-        GeminiIntegrationService.connect(raw_key, model_name="gemini-2.5-flash", session_id=session_a)
+        GeminiIntegrationService.connect(raw_key, model_name="gemini-3.5-flash", session_id=session_a)
 
         # Verify key is encrypted in memory (never stored in raw plaintext)
         sess_obj = GeminiIntegrationService.get_session(session_a)

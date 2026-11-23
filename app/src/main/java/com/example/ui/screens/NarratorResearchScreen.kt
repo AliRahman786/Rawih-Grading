@@ -99,6 +99,7 @@ import com.example.ui.components.EvaluationItemCard
 import com.example.ui.components.GradeBadge
 import com.example.ui.components.GradingBadgePill
 import com.example.ui.components.GradingSummaryCard
+import com.example.ui.components.OfflineTranslationPanel
 import com.example.ui.components.detectVerbatimGradingBadges
 import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
@@ -1028,6 +1029,20 @@ fun CitationResultCard(
         }
       }
 
+      // 100% Offline On-Demand ML Kit Translation (English LTR & Urdu RTL) below primary Arabic citation
+      val citationArabicSource = remember(citation.headingDisplay, citation.bodyDisplay) {
+        listOf(citation.headingDisplay.trim(), citation.bodyDisplay.trim())
+          .filter { it.isNotEmpty() }
+          .joinToString("\n")
+      }
+      if (citationArabicSource.isNotBlank()) {
+        OfflineTranslationPanel(
+          sourceArabicText = citationArabicSource,
+          cardKey = "citation_card_${citation.id}",
+          language = language
+        )
+      }
+
       // Footer Actions: View Full Biography + Open Drive Source
       Row(
         modifier = Modifier.fillMaxWidth(),
@@ -1237,6 +1252,14 @@ fun CitationDetailContent(
                 lineHeight = 32.sp
               ),
               color = MaterialTheme.colorScheme.onSurface
+            )
+          }
+          if (citation.bodyDisplay.isNotBlank()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            OfflineTranslationPanel(
+              sourceArabicText = citation.bodyDisplay,
+              cardKey = "citation_detail_${citation.id}",
+              language = language
             )
           }
         }
@@ -1583,6 +1606,14 @@ fun NarratorDetailContent(
             style = MaterialTheme.typography.bodyMedium,
             color = MaterialTheme.colorScheme.onSurface
           )
+          if (narrator.biographyArabic.isNotBlank()) {
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
+            OfflineTranslationPanel(
+              sourceArabicText = narrator.biographyArabic,
+              cardKey = "narrator_research_bio_${narrator.id}",
+              language = language
+            )
+          }
         }
       }
     }

@@ -50,6 +50,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -61,10 +62,12 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.firebase.FirestoreNarratorRepository
@@ -75,6 +78,7 @@ import com.example.model.Language
 import com.example.model.Narrator
 import com.example.ui.components.EvaluationItemCard
 import com.example.ui.components.GradingSummaryCard
+import com.example.ui.components.OfflineTranslationPanel
 import com.example.ui.components.detectVerbatimGradingBadges
 import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
@@ -251,6 +255,55 @@ fun JarhWaTadilDetailScreen(
                 verbatimBadges = verbatimBadges,
                 language = language
               )
+            }
+
+            // 1c. Primary Verbatim Arabic Biography with 100% Offline ML Kit Translation Panel
+            if (narrator.biographyArabic.isNotBlank()) {
+              item {
+                Card(
+                  modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("jarh_detail_arabic_biography_card"),
+                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
+                  shape = RoundedCornerShape(14.dp),
+                  border = CardDefaults.outlinedCardBorder()
+                ) {
+                  Column(
+                    modifier = Modifier
+                      .fillMaxWidth()
+                      .padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                  ) {
+                    Text(
+                      text = if (language == Language.ARABIC) {
+                        "الترجمة العربية الأصلية للراوي"
+                      } else {
+                        "Primary Verbatim Arabic Biography"
+                      },
+                      style = MaterialTheme.typography.labelMedium,
+                      fontWeight = FontWeight.Bold,
+                      color = VerifiedEmerald
+                    )
+                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
+                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
+                      Text(
+                        text = narrator.biographyArabic,
+                        modifier = Modifier.fillMaxWidth(),
+                        style = MaterialTheme.typography.bodyLarge.copy(
+                          fontFamily = FontFamily.Serif,
+                          lineHeight = 30.sp
+                        ),
+                        color = MaterialTheme.colorScheme.onSurface
+                      )
+                    }
+                    OfflineTranslationPanel(
+                      sourceArabicText = narrator.biographyArabic,
+                      cardKey = "narrator_bio_${narrator.id}",
+                      language = language
+                    )
+                  }
+                }
+              }
             }
 
             // 2. Jarh wa Ta'dil Statistical Breakdown Grid

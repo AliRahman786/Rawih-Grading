@@ -7,6 +7,7 @@ import com.example.data.local.RawihDatabase
 import com.example.data.local.SearchCacheDao
 import com.example.data.local.SearchCacheEntity
 import com.example.model.*
+import com.example.service.GeminiService
 import com.example.util.ArabicNormalizer
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -35,6 +36,8 @@ object RawihRepository {
   private val searchResponseAdapter by lazy {
     ApiClient.moshi.adapter(ApiDeterministicSearchResponse::class.java)
   }
+
+  private val geminiService = GeminiService()
 
   // Network & Loading State
   private val _isLoading = MutableStateFlow(false)
@@ -1384,14 +1387,21 @@ object RawihRepository {
   }
 
   // -------------------------------------------------------------
-  // Gemini BYOK Network Operations (Real Backend Calls Only)
+  // Gemini BYOK Network Operations (Strictly gemini-3.5-flash)
   // -------------------------------------------------------------
-  suspend fun connectGeminiApi(apiKey: String, model: String = "gemini-2.5-flash") = withContext(Dispatchers.IO) {
+  suspend fun connectGeminiApi(
+    apiKey: String,
+    model: String = GeminiService.DEFAULT_MODEL
+  ) = withContext(Dispatchers.IO) {
     val clean = apiKey.trim()
     if (clean.isEmpty()) return@withContext
-    connectGemini(clean, model)
+    val resolvedModel = runCatching { GeminiService.resolveModel(model) }
+      .getOrDefault(GeminiService.DEFAULT_MODEL)
+    connectGemini(clean, resolvedModel)
     try {
-      val response = ApiClient.service.connectGeminiKey(GeminiConnectDto(apiKey = clean, modelName = model))
+      val response = ApiClient.service.connectGeminiKey(
+        GeminiConnectDto(apiKey = clean, modelName = resolvedModel)
+      )
       if (response.isSuccessful && response.body() != null) {
         val status = response.body()!!
         _geminiConfig.update {
@@ -1399,25 +1409,32 @@ object RawihRepository {
             maskedKey = status.maskedKey ?: it.maskedKey,
             isConnected = status.isConnected,
             isVerified = status.isVerified,
-            selectedModel = status.selectedModel,
-            supportedModels = status.supportedModels.ifEmpty { it.supportedModels },
+            selectedModel = GeminiService.DEFAULT_MODEL,
+            supportedModels = GeminiService.SUPPORTED_MODELS,
             totalRequests = status.totalRequests,
             estimatedTokens = status.totalTokens
           )
         }
       } else {
+        // Keep local BYOK connection active so direct GeminiService verification can run
         _geminiConfig.update {
           it.copy(
-            verificationStatus = "ERROR",
-            verificationMessage = formatHttpError(response.code(), "Connecting Gemini API key")
+            isConnected = true,
+            selectedModel = resolvedModel,
+            supportedModels = GeminiService.SUPPORTED_MODELS,
+            verificationStatus = "UNVERIFIED",
+            verificationMessage = "Key saved for direct BYOK verification on $resolvedModel."
           )
         }
       }
-    } catch (e: Exception) {
+    } catch (_: Exception) {
       _geminiConfig.update {
         it.copy(
-          verificationStatus = "ERROR",
-          verificationMessage = formatNetworkException(e, "Connecting Gemini API key")
+          isConnected = true,
+          selectedModel = resolvedModel,
+          supportedModels = GeminiService.SUPPORTED_MODELS,
+          verificationStatus = "UNVERIFIED",
+          verificationMessage = "Key saved for direct BYOK verification on $resolvedModel."
         )
       }
     }
@@ -1427,6 +1444,7 @@ object RawihRepository {
     val current = _geminiConfig.value
     if (!current.isConnected || current.apiKey.isBlank()) return@withContext
     _geminiConfig.update { it.copy(isVerifying = true) }
+    val targetModel = GeminiService.DEFAULT_MODEL
     try {
       val response = ApiClient.service.verifyGeminiKey()
       if (response.isSuccessful && response.body() != null) {
@@ -1435,30 +1453,33 @@ object RawihRepository {
           it.copy(
             isVerifying = false,
             isVerified = v.success,
+            selectedModel = targetModel,
+            supportedModels = GeminiService.SUPPORTED_MODELS,
             verificationStatus = v.status,
             verificationMessage = v.message,
             totalRequests = it.totalRequests + 1
           )
         }
-      } else {
-        _geminiConfig.update {
-          it.copy(
-            isVerifying = false,
-            isVerified = false,
-            verificationStatus = "ERROR",
-            verificationMessage = formatHttpError(response.code(), "Verifying Gemini API key")
-          )
-        }
+        return@withContext
       }
-    } catch (e: Exception) {
-      _geminiConfig.update {
-        it.copy(
-          isVerifying = false,
-          isVerified = false,
-          verificationStatus = "ERROR",
-          verificationMessage = formatNetworkException(e, "Verifying Gemini API key")
-        )
-      }
+    } catch (_: Exception) {
+      // Fallback to direct BYOK GeminiService verification below
+    }
+
+    val directResult = geminiService.verifyConnection(
+      apiKey = current.apiKey,
+      modelName = targetModel
+    )
+    _geminiConfig.update {
+      it.copy(
+        isVerifying = false,
+        isVerified = directResult.success,
+        selectedModel = directResult.modelUsed,
+        supportedModels = GeminiService.SUPPORTED_MODELS,
+        verificationStatus = directResult.status,
+        verificationMessage = directResult.message,
+        totalRequests = it.totalRequests + 1
+      )
     }
   }
 
@@ -1471,19 +1492,22 @@ object RawihRepository {
     }
   }
 
-  fun connectGemini(apiKey: String, model: String = "gemini-2.5-flash") {
+  fun connectGemini(apiKey: String, model: String = GeminiService.DEFAULT_MODEL) {
     val clean = apiKey.trim()
     if (clean.isEmpty()) return
-    val masked = if (clean.length > 8) "${clean.take(6)}...${clean.takeLast(4)}" else "********"
+    val resolvedModel = runCatching { GeminiService.resolveModel(model) }
+      .getOrDefault(GeminiService.DEFAULT_MODEL)
+    val masked = GeminiService.maskApiKey(clean)
     _geminiConfig.update {
       it.copy(
         apiKey = clean,
         maskedKey = masked,
         isConnected = true,
         isVerified = false,
-        selectedModel = model,
+        selectedModel = resolvedModel,
+        supportedModels = GeminiService.SUPPORTED_MODELS,
         verificationStatus = "UNVERIFIED",
-        verificationMessage = "API key connected. Verifying with backend..."
+        verificationMessage = "API key connected for $resolvedModel. Verifying..."
       )
     }
   }
@@ -1491,6 +1515,8 @@ object RawihRepository {
   fun disconnectGemini() {
     _geminiConfig.update {
       GeminiConfig(
+        selectedModel = GeminiService.DEFAULT_MODEL,
+        supportedModels = GeminiService.SUPPORTED_MODELS,
         verificationStatus = "NOT_CONFIGURED",
         verificationMessage = "No API key configured. Bring your own key from Google AI Studio."
       )
@@ -1498,8 +1524,13 @@ object RawihRepository {
   }
 
   fun selectGeminiModel(model: String) {
-    if (model in _geminiConfig.value.supportedModels) {
-      _geminiConfig.update { it.copy(selectedModel = model) }
+    if (model in GeminiService.SUPPORTED_MODELS) {
+      _geminiConfig.update {
+        it.copy(
+          selectedModel = model,
+          supportedModels = GeminiService.SUPPORTED_MODELS
+        )
+      }
     }
   }
 
@@ -1515,7 +1546,7 @@ object RawihRepository {
       if (response.isSuccessful && response.body() != null) {
         val body = response.body()!!
         recordAiRequest(45)
-        Result.success(
+        return@withContext Result.success(
           AiFeatureResult(
             title = "English Translation • ${evaluation.scholarNameEnglish}",
             originalArabicQuote = body.originalArabic,
@@ -1525,12 +1556,24 @@ object RawihRepository {
             disclaimer = body.disclaimer
           )
         )
-      } else {
-        Result.failure(Exception(formatHttpError(response.code(), "English translation")))
       }
-    } catch (e: Exception) {
-      Result.failure(Exception(formatNetworkException(e, "English translation")))
+    } catch (_: Exception) {
+      // Fall through to direct BYOK GeminiService when user key is present
     }
+
+    val byokKey = _geminiConfig.value.apiKey
+    if (byokKey.isNotBlank()) {
+      val direct = geminiService.translatePassage(
+        apiKey = byokKey,
+        evaluation = evaluation,
+        targetLanguage = "english",
+        modelName = GeminiService.DEFAULT_MODEL
+      )
+      if (direct.isSuccess) recordAiRequest(45)
+      return@withContext direct
+    }
+
+    Result.failure(Exception("Connect a Gemini API key in Settings (or use 100% Offline ML Kit Translation directly on the card)."))
   }
 
   suspend fun translateToRomanUrduApi(evaluation: Evaluation): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
@@ -1545,7 +1588,7 @@ object RawihRepository {
       if (response.isSuccessful && response.body() != null) {
         val body = response.body()!!
         recordAiRequest(45)
-        Result.success(
+        return@withContext Result.success(
           AiFeatureResult(
             title = "Roman Urdu Translation • ${evaluation.scholarNameEnglish}",
             originalArabicQuote = body.originalArabic,
@@ -1555,12 +1598,24 @@ object RawihRepository {
             disclaimer = body.disclaimer
           )
         )
-      } else {
-        Result.failure(Exception(formatHttpError(response.code(), "Roman Urdu translation")))
       }
-    } catch (e: Exception) {
-      Result.failure(Exception(formatNetworkException(e, "Roman Urdu translation")))
+    } catch (_: Exception) {
+      // Fall through to direct BYOK GeminiService when user key is present
     }
+
+    val byokKey = _geminiConfig.value.apiKey
+    if (byokKey.isNotBlank()) {
+      val direct = geminiService.translatePassage(
+        apiKey = byokKey,
+        evaluation = evaluation,
+        targetLanguage = "roman_urdu",
+        modelName = GeminiService.DEFAULT_MODEL
+      )
+      if (direct.isSuccess) recordAiRequest(45)
+      return@withContext direct
+    }
+
+    Result.failure(Exception("Connect a Gemini API key in Settings (or use 100% Offline ML Kit Translation directly on the card)."))
   }
 
   suspend fun explainTerminologyApi(termArabic: String, termEnglish: String): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
@@ -1584,7 +1639,7 @@ object RawihRepository {
             append("Classical Sources: ${body.classicalSourcesCited.joinToString(", ")}")
           }
         }
-        Result.success(
+        return@withContext Result.success(
           AiFeatureResult(
             title = "Terminology Analysis • $termArabic ($termEnglish)",
             originalArabicQuote = body.termArabic,
@@ -1594,12 +1649,24 @@ object RawihRepository {
             disclaimer = body.disclaimer
           )
         )
-      } else {
-        Result.failure(Exception(formatHttpError(response.code(), "Terminology analysis")))
       }
-    } catch (e: Exception) {
-      Result.failure(Exception(formatNetworkException(e, "Terminology analysis")))
+    } catch (_: Exception) {
+      // Fall through to direct BYOK GeminiService
     }
+
+    val byokKey = _geminiConfig.value.apiKey
+    if (byokKey.isNotBlank()) {
+      val direct = geminiService.explainTerminology(
+        apiKey = byokKey,
+        termArabic = termArabic,
+        termEnglish = termEnglish,
+        modelName = GeminiService.DEFAULT_MODEL
+      )
+      if (direct.isSuccess) recordAiRequest(60)
+      return@withContext direct
+    }
+
+    Result.failure(Exception("Connect a Gemini API key in Settings to run terminology analysis on ${GeminiService.DEFAULT_MODEL}."))
   }
 
   suspend fun explainPassageApi(evaluation: Evaluation): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
@@ -1625,7 +1692,7 @@ object RawihRepository {
           appendLine("Detailed Explanation:")
           append(body.detailedExplanation)
         }
-        Result.success(
+        return@withContext Result.success(
           AiFeatureResult(
             title = "Passage Explanation • ${evaluation.scholarNameEnglish}",
             originalArabicQuote = body.verbatimPassageArabic,
@@ -1635,12 +1702,23 @@ object RawihRepository {
             disclaimer = body.disclaimer
           )
         )
-      } else {
-        Result.failure(Exception(formatHttpError(response.code(), "Passage explanation")))
       }
-    } catch (e: Exception) {
-      Result.failure(Exception(formatNetworkException(e, "Passage explanation")))
+    } catch (_: Exception) {
+      // Fall through to direct BYOK GeminiService
     }
+
+    val byokKey = _geminiConfig.value.apiKey
+    if (byokKey.isNotBlank()) {
+      val direct = geminiService.explainPassage(
+        apiKey = byokKey,
+        evaluation = evaluation,
+        modelName = GeminiService.DEFAULT_MODEL
+      )
+      if (direct.isSuccess) recordAiRequest(80)
+      return@withContext direct
+    }
+
+    Result.failure(Exception("Connect a Gemini API key in Settings to run passage analysis on ${GeminiService.DEFAULT_MODEL}."))
   }
 
   suspend fun structureEvidenceApi(narrator: Narrator): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
@@ -1670,7 +1748,7 @@ object RawihRepository {
       if (response.isSuccessful && response.body() != null) {
         val body = response.body()!!
         recordAiRequest(120)
-        Result.success(
+        return@withContext Result.success(
           AiFeatureResult(
             title = "Structured Evidence Synthesis • ${narrator.nameEnglish}",
             originalArabicQuote = narrator.nameArabic,
@@ -1680,12 +1758,23 @@ object RawihRepository {
             disclaimer = body.disclaimer
           )
         )
-      } else {
-        Result.failure(Exception(formatHttpError(response.code(), "Structured evidence synthesis")))
       }
-    } catch (e: Exception) {
-      Result.failure(Exception(formatNetworkException(e, "Structured evidence synthesis")))
+    } catch (_: Exception) {
+      // Fall through to direct BYOK GeminiService
     }
+
+    val byokKey = _geminiConfig.value.apiKey
+    if (byokKey.isNotBlank()) {
+      val direct = geminiService.structureEvidence(
+        apiKey = byokKey,
+        narrator = narrator,
+        modelName = GeminiService.DEFAULT_MODEL
+      )
+      if (direct.isSuccess) recordAiRequest(120)
+      return@withContext direct
+    }
+
+    Result.failure(Exception("Connect a Gemini API key in Settings to run evidence synthesis on ${GeminiService.DEFAULT_MODEL}."))
   }
 
   fun recordAiRequest(tokens: Int) {

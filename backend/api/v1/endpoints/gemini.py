@@ -98,7 +98,7 @@ def select_active_model(
     current_user: UserProfileResponse = Depends(get_current_user)
 ):
     """
-    Switches the active model for subsequent AI operations (e.g. gemini-2.5-flash vs gemini-1.5-pro).
+    Sets the active model for subsequent AI operations (exclusively gemini-3.5-flash).
     """
     try:
         session_id = _user_session_id(current_user)

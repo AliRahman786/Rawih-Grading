@@ -4,7 +4,7 @@ from backend.schemas._compat import BaseModel, ConfigDict, Field
 
 class GeminiConnectRequest(BaseModel):
     api_key: str = Field(..., description="User-provided Gemini API key (BYOK)")
-    model_name: Optional[str] = Field(default="gemini-2.5-flash", description="Preferred Gemini model")
+    model_name: Optional[str] = Field(default="gemini-3.5-flash", description="Preferred Gemini model (gemini-3.5-flash)")
 
 
 class GeminiModelSelectRequest(BaseModel):

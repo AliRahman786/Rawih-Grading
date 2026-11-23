@@ -41,13 +41,19 @@ class TestGeminiIntegration(unittest.TestCase):
         raw_key = "AIzaSyD_TestKey1234567890Secret"
         status = GeminiIntegrationService.connect(
             api_key=raw_key,
-            model_name="gemini-2.5-flash",
+            model_name="gemini-3.5-flash",
             session_id=self.session_id
         )
         self.assertTrue(status.is_connected)
         self.assertFalse(status.is_verified)
         self.assertNotEqual(status.masked_key, raw_key)
-        self.assertEqual(status.selected_model, "gemini-2.5-flash")
+        self.assertEqual(status.selected_model, "gemini-3.5-flash")
+        self.assertEqual(status.supported_models, ["gemini-3.5-flash"])
+
+        # Dynamic client enforces gemini-3.5-flash and returns exact endpoint
+        cfg = GeminiIntegrationService.create_dynamic_client(raw_key)
+        self.assertEqual(cfg["model"], "gemini-3.5-flash")
+        self.assertIn("/models/gemini-3.5-flash:generateContent", cfg["endpoint"])
 
         # Disconnect
         status_after = GeminiIntegrationService.disconnect(self.session_id)
@@ -57,8 +63,8 @@ class TestGeminiIntegration(unittest.TestCase):
     def test_select_supported_models(self):
         GeminiIntegrationService.connect("AIzaSy_ValidKey12345", session_id=self.session_id)
         
-        status = GeminiIntegrationService.select_model("gemini-1.5-pro", session_id=self.session_id)
-        self.assertEqual(status.selected_model, "gemini-1.5-pro")
+        status = GeminiIntegrationService.select_model("gemini-3.5-flash", session_id=self.session_id)
+        self.assertEqual(status.selected_model, "gemini-3.5-flash")
 
         # Unsupported model throws ValueError
         with self.assertRaises(ValueError):

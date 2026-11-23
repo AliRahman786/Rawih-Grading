@@ -381,7 +381,7 @@ fun SettingsScreen(
                   .testTag("gemini_api_key_input")
               )
 
-              // Model selection
+              // Model selection (strictly gemini-3.5-flash)
               Text(
                 text = "Target Model:",
                 style = MaterialTheme.typography.labelSmall,
@@ -391,11 +391,12 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
               ) {
-                listOf("gemini-2.5-flash", "gemini-1.5-pro").forEach { model ->
+                listOf("gemini-3.5-flash").forEach { model ->
                   FilterChip(
                     selected = selectedModel == model,
                     onClick = { selectedModel = model },
-                    label = { Text(model, style = MaterialTheme.typography.labelSmall) }
+                    label = { Text(model, style = MaterialTheme.typography.labelSmall) },
+                    modifier = Modifier.testTag("gemini_model_chip_$model")
                   )
                 }
               }
@@ -403,19 +404,20 @@ fun SettingsScreen(
               Button(
                 onClick = {
                   if (enteredApiKey.isNotBlank()) {
-                    onConnectGeminiKey(enteredApiKey, selectedModel)
+                    onConnectGeminiKey(enteredApiKey, "gemini-3.5-flash")
                     onVerifyGeminiConnection()
                   }
                 },
                 enabled = enteredApiKey.isNotBlank(),
                 modifier = Modifier
                   .fillMaxWidth()
+                  .heightIn(min = 48.dp)
                   .testTag("connect_gemini_btn"),
                 colors = ButtonDefaults.buttonColors(containerColor = ElegantGold, contentColor = Color.Black)
               ) {
                 Icon(Icons.Default.Link, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Connect & Verify API Key")
+                Text("Connect & Verify API Key (gemini-3.5-flash)")
               }
             }
           }
@@ -430,14 +432,15 @@ fun SettingsScreen(
               verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
               Text(
-                text = "Critical Research & Account Rules:",
+                text = "Critical Research & Translation Rules:",
                 style = MaterialTheme.typography.labelSmall,
                 fontWeight = FontWeight.Bold,
                 color = ElegantGold
               )
               Text(
-                text = "• Google AI Pro Notice: Consumer Google AI Pro subscriptions do NOT include Gemini Developer API credits. A dedicated Google AI Studio developer API key is required.\n" +
-                    "• Zero Hallucination Boundary: Gemini cannot invent narrator gradings or citations. The assistant only processes verified retrieved excerpts.\n" +
+                text = "• 100% Offline Translation (ML Kit): On-demand English & Urdu (اردو) translation works offline on-device without any API key. Language packs auto-download once on first request.\n" +
+                    "• Gemini BYOK (gemini-3.5-flash): Optional academic terminology & context analysis uses your own Google AI Studio API key exclusively against gemini-3.5-flash.\n" +
+                    "• Zero Hallucination Boundary: Live search never invokes LLMs. Verbatim classical Arabic citations are always displayed primary.\n" +
                     "• Key Privacy: Keys are never shared, bundled, or written to logs.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

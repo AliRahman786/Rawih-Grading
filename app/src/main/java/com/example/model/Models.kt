@@ -211,8 +211,8 @@ data class GeminiConfig(
   val maskedKey: String? = null,
   val isConnected: Boolean = false,
   val isVerified: Boolean = false,
-  val selectedModel: String = "gemini-2.5-flash",
-  val supportedModels: List<String> = listOf("gemini-2.5-flash", "gemini-1.5-flash", "gemini-1.5-pro", "gemini-2.0-flash"),
+  val selectedModel: String = "gemini-3.5-flash",
+  val supportedModels: List<String> = listOf("gemini-3.5-flash"),
   val verificationStatus: String = "NOT_CONFIGURED",
   val verificationMessage: String = "No API key configured. Bring your own key from Google AI Studio.",
   val totalRequests: Int = 0,
@@ -225,7 +225,7 @@ data class AiFeatureResult(
   val originalArabicQuote: String,
   val aiContent: String,
   val targetLanguage: String = "English",
-  val modelUsed: String = "gemini-2.5-flash",
+  val modelUsed: String = "gemini-3.5-flash",
   val disclaimer: String = "Critical Research Rule: AI-generated explanation based solely on retrieved source passage. Gemini cannot invent narrator gradings or citations."
 )
 
