@@ -1,13 +1,21 @@
 package com.example.data
 
+import android.content.Context
 import androidx.annotation.VisibleForTesting
 import com.example.data.api.*
+import com.example.data.local.RawihDatabase
+import com.example.data.local.SearchCacheDao
+import com.example.data.local.SearchCacheEntity
 import com.example.model.*
+import com.example.util.ArabicNormalizer
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.net.ConnectException
@@ -18,6 +26,15 @@ import okhttp3.MultipartBody
 import okhttp3.RequestBody.Companion.toRequestBody
 
 object RawihRepository {
+
+  private const val ALL_BOOKS_CACHE_KEY = "__ALL_BOOKS__"
+
+  @Volatile
+  private var searchCacheDao: SearchCacheDao? = null
+
+  private val searchResponseAdapter by lazy {
+    ApiClient.moshi.adapter(ApiDeterministicSearchResponse::class.java)
+  }
 
   // Network & Loading State
   private val _isLoading = MutableStateFlow(false)
@@ -84,6 +101,31 @@ object RawihRepository {
 
   private val _activePdfDocument = MutableStateFlow<ActivePdfDocument?>(null)
   val activePdfDocument: StateFlow<ActivePdfDocument?> = _activePdfDocument.asStateFlow()
+
+  // Dynamic Indexed Books from Neon PostgreSQL (ZERO hardcoded fallbacks)
+  private val _indexedBooks = MutableStateFlow<List<IndexedBookInfo>>(emptyList())
+  val indexedBooks: StateFlow<List<IndexedBookInfo>> = _indexedBooks.asStateFlow()
+
+  // Deterministic Neon Citation Search State + Room Offline Cache
+  private val _citationResults = MutableStateFlow<List<CitationResult>>(emptyList())
+  val citationResults: StateFlow<List<CitationResult>> = _citationResults.asStateFlow()
+
+  private val _citationSearchSummary = MutableStateFlow<CitationSearchSummary?>(null)
+  val citationSearchSummary: StateFlow<CitationSearchSummary?> = _citationSearchSummary.asStateFlow()
+
+  private val _isWakingServer = MutableStateFlow(false)
+  val isWakingServer: StateFlow<Boolean> = _isWakingServer.asStateFlow()
+
+  private val _isSearchLoading = MutableStateFlow(false)
+  val isSearchLoading: StateFlow<Boolean> = _isSearchLoading.asStateFlow()
+
+  fun initialize(context: Context) {
+    ApiClient.initialize(context)
+    _apiBaseUrl.value = ApiClient.getBaseUrl()
+    searchCacheDao = runCatching {
+      RawihDatabase.getInstance(context).searchCacheDao()
+    }.getOrNull()
+  }
 
   init {
     ApiClient.onUnauthorizedCallback = {
@@ -231,13 +273,19 @@ object RawihRepository {
     books: List<IslamicBook> = emptyList(),
     narrators: List<Narrator> = emptyList(),
     history: List<SearchHistoryItem> = emptyList(),
-    customerLibrary: List<CustomerLibraryBook> = emptyList()
+    customerLibrary: List<CustomerLibraryBook> = emptyList(),
+    indexedBooks: List<IndexedBookInfo> = emptyList()
   ) {
     _books.value = books
     _narrators.value = narrators
     _searchHistory.value = history
     _customerLibrary.value = customerLibrary
     _digitalLibraryVolumes.value = flattenDigitalLibraryVolumes(customerLibrary)
+    _indexedBooks.value = indexedBooks
+    _citationResults.value = emptyList()
+    _citationSearchSummary.value = null
+    _isWakingServer.value = false
+    _isSearchLoading.value = false
     _isDigitalLibraryLoading.value = false
     _digitalLibraryError.value = null
     _activePdfDocument.value = null
@@ -437,6 +485,162 @@ object RawihRepository {
       Result.failure(e)
     }
   }
+
+  /**
+   * Silent non-blocking Render + Neon wake-up call fired on MainActivity startup.
+   */
+  suspend fun warmUpServer() = withContext(Dispatchers.IO) {
+    runCatching { ApiClient.service.pingRootHealth() }
+  }
+
+  /**
+   * Dynamically fetches actually indexed books and volume counts from Neon PostgreSQL.
+   * Never returns hardcoded or placeholder books.
+   */
+  suspend fun fetchIndexedBooksFromApi(): Result<List<IndexedBookInfo>> = withContext(Dispatchers.IO) {
+    try {
+      val response = ApiClient.service.getIndexedBooks()
+      if (response.isSuccessful) {
+        val mapped = response.body().orEmpty().map { item ->
+          IndexedBookInfo(
+            bookTitle = item.bookTitle,
+            volumes = item.volumes,
+            totalEntries = item.totalEntries
+          )
+        }
+        _indexedBooks.value = mapped
+        Result.success(mapped)
+      } else {
+        val msg = formatHttpError(response.code(), "Loading indexed books")
+        Result.failure(Exception(msg))
+      }
+    } catch (e: Exception) {
+      Result.failure(e)
+    }
+  }
+
+  /**
+   * Executes deterministic SQL narrator citation search against GET /api/v1/search
+   * with Room SQLite offline caching and 3-second Render cold-start watchdog banner.
+   */
+  suspend fun searchDeterministicCitations(
+    query: String,
+    bookTitleFilter: String? = null,
+    forceRefresh: Boolean = false
+  ): Result<List<CitationResult>> = withContext(Dispatchers.IO) {
+    val cleanQuery = query.trim()
+    val normalizedQuery = ArabicNormalizer.normalize(cleanQuery)
+    if (normalizedQuery.isEmpty()) {
+      _citationResults.value = emptyList()
+      _citationSearchSummary.value = null
+      return@withContext Result.success(emptyList())
+    }
+
+    val cacheBookKey = bookTitleFilter?.trim().takeIf { !it.isNullOrEmpty() } ?: ALL_BOOKS_CACHE_KEY
+
+    // 1. Check Room SQLite offline cache first for instant repeat lookups
+    if (!forceRefresh) {
+      val startNs = System.nanoTime()
+      val cached = runCatching { searchCacheDao?.getCache(normalizedQuery, cacheBookKey) }.getOrNull()
+      if (cached != null) {
+        val parsed = runCatching { searchResponseAdapter.fromJson(cached.responseJson) }.getOrNull()
+        if (parsed != null) {
+          val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
+          val mapped = parsed.citations.map { mapApiCitationItem(it) }
+          _citationResults.value = mapped
+          _citationSearchSummary.value = CitationSearchSummary(
+            query = cleanQuery,
+            normalizedQuery = normalizedQuery,
+            totalCount = parsed.totalCount,
+            executionTimeMs = elapsedMs,
+            fromOfflineCache = true,
+            bookTitleFilter = bookTitleFilter
+          )
+          _networkError.value = null
+          return@withContext Result.success(mapped)
+        }
+      }
+    }
+
+    // 2. Query live Neon PostgreSQL via FastAPI with 3-second Render cold-start watchdog
+    _isSearchLoading.value = true
+    _isWakingServer.value = false
+    _networkError.value = null
+
+    try {
+      coroutineScope {
+        val watchdog = launch {
+          delay(3_000L)
+          _isWakingServer.value = true
+        }
+        try {
+          val response = ApiClient.service.searchDeterministicCitations(
+            query = cleanQuery,
+            bookTitle = bookTitleFilter?.takeIf { it.isNotBlank() },
+            limit = 50,
+            offset = 0
+          )
+          if (response.isSuccessful && response.body() != null) {
+            val body = response.body()!!
+            val mapped = body.citations.map { mapApiCitationItem(it) }
+            _citationResults.value = mapped
+            _citationSearchSummary.value = CitationSearchSummary(
+              query = body.query.ifBlank { cleanQuery },
+              normalizedQuery = body.normalizedQuery.ifBlank { normalizedQuery },
+              totalCount = body.totalCount,
+              executionTimeMs = body.executionTimeMs,
+              fromOfflineCache = false,
+              bookTitleFilter = bookTitleFilter
+            )
+
+            // Save deterministic response into Room offline cache
+            runCatching {
+              val json = searchResponseAdapter.toJson(body)
+              searchCacheDao?.upsertCache(
+                SearchCacheEntity(
+                  normalizedQuery = normalizedQuery,
+                  bookFilter = cacheBookKey,
+                  responseJson = json,
+                  totalCount = body.totalCount,
+                  executionTimeMs = body.executionTimeMs,
+                  cachedAtEpochMs = System.currentTimeMillis()
+                )
+              )
+            }
+
+            Result.success(mapped)
+          } else {
+            val msg = formatHttpError(response.code(), "Narrator citation search")
+            _networkError.value = msg
+            Result.failure(Exception(msg))
+          }
+        } finally {
+          watchdog.cancel()
+        }
+      }
+    } catch (e: Exception) {
+      val msg = formatNetworkException(e, "Narrator citation search")
+      _networkError.value = msg
+      Result.failure(e)
+    } finally {
+      _isWakingServer.value = false
+      _isSearchLoading.value = false
+    }
+  }
+
+  private fun mapApiCitationItem(item: ApiCitationSearchItem): CitationResult = CitationResult(
+    id = item.id,
+    narratorId = item.narratorId,
+    bookTitle = item.bookTitle,
+    edition = item.edition,
+    volume = item.volume,
+    page = item.page,
+    entryNo = item.entryNo,
+    headingDisplay = item.headingDisplay,
+    bodyDisplay = item.bodyDisplay,
+    driveUrl = item.driveUrl,
+    matchScore = item.matchScore
+  )
 
   fun logout() {
     ApiClient.setAuthToken(null)
@@ -871,6 +1075,7 @@ object RawihRepository {
         if (response.isSuccessful && response.body() != null) {
           val uploadDto = response.body()!!
           fetchBooksFromApi()
+          fetchIndexedBooksFromApi()
           fetchNarratorsFromApi()
           Result.success(uploadDto)
         } else {

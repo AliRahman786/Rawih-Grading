@@ -74,6 +74,8 @@ import com.example.model.EvaluationType
 import com.example.model.Language
 import com.example.model.Narrator
 import com.example.ui.components.EvaluationItemCard
+import com.example.ui.components.GradingSummaryCard
+import com.example.ui.components.detectVerbatimGradingBadges
 import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.VerifiedEmerald
@@ -96,6 +98,7 @@ enum class JarhFilterMode {
 @Composable
 fun JarhWaTadilDetailScreen(
   narratorId: String,
+  fallbackNarrator: Narrator? = null,
   language: Language = Language.ENGLISH,
   onBack: () -> Unit = {},
   onToggleBookmark: (String) -> Unit = {},
@@ -114,12 +117,13 @@ fun JarhWaTadilDetailScreen(
   val repository = remember { FirestoreNarratorRepository(context) }
   val narratorFlow = remember(narratorId) { repository.observeNarratorDetail(narratorId) }
   val narratorState by narratorFlow.collectAsState(initial = null)
+  val resolvedNarrator = narratorState ?: fallbackNarrator
 
   var activeFilter by remember { mutableStateOf(JarhFilterMode.ALL) }
-  var isLoading by remember { mutableStateOf(true) }
+  var isLoading by remember { mutableStateOf(fallbackNarrator == null) }
 
-  LaunchedEffect(narratorState) {
-    if (narratorState != null) {
+  LaunchedEffect(resolvedNarrator) {
+    if (resolvedNarrator != null) {
       isLoading = false
     }
   }
@@ -130,7 +134,7 @@ fun JarhWaTadilDetailScreen(
         title = {
           Column {
             Text(
-              text = narratorState?.canonicalName ?: "Narrator Dossier",
+              text = resolvedNarrator?.canonicalName ?: "Narrator Dossier",
               style = MaterialTheme.typography.titleMedium,
               fontWeight = FontWeight.Bold,
               maxLines = 1
@@ -190,7 +194,7 @@ fun JarhWaTadilDetailScreen(
         .fillMaxSize()
         .padding(paddingValues)
     ) {
-      val narrator = narratorState
+      val narrator = resolvedNarrator
 
       when {
         narrator != null -> {
@@ -198,6 +202,20 @@ fun JarhWaTadilDetailScreen(
           val praiseCount = evaluations.count { it.type == EvaluationType.PRAISE }
           val criticismCount = evaluations.count { it.type == EvaluationType.CRITICISM }
           val neutralCount = evaluations.count { it.type == EvaluationType.NEUTRAL }
+          val combinedVerbatimArabic = remember(narrator) {
+            buildString {
+              append(narrator.overallGradeArabic)
+              append(' ')
+              append(narrator.biographyArabic)
+              evaluations.forEach { ev ->
+                append(' ')
+                append(ev.statementArabic)
+              }
+            }
+          }
+          val verbatimBadges = remember(combinedVerbatimArabic) {
+            detectVerbatimGradingBadges(combinedVerbatimArabic)
+          }
 
           val filteredEvaluations = remember(evaluations, activeFilter) {
             when (activeFilter) {
@@ -219,6 +237,18 @@ fun JarhWaTadilDetailScreen(
             item {
               AcademicIdentityCard(
                 narrator = narrator,
+                language = language
+              )
+            }
+
+            // 1b. Color-Coded Jarh wa Ta'dil Grading Summary Card
+            item {
+              GradingSummaryCard(
+                gradeArabic = narrator.overallGradeArabic,
+                gradeEnglish = narrator.overallGradeEnglish,
+                gradeRomanUrdu = narrator.overallGradeRomanUrdu,
+                evaluations = evaluations,
+                verbatimBadges = verbatimBadges,
                 language = language
               )
             }

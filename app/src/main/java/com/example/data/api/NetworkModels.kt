@@ -470,3 +470,39 @@ data class ApiCitationResolution(
   @param:Json(name = "advisory_message") val advisoryMessage: String,
   @param:Json(name = "view_url") val viewUrl: String? = null
 )
+
+@JsonClass(generateAdapter = true)
+data class ApiIndexedBook(
+  @param:Json(name = "book_title") val bookTitle: String,
+  @param:Json(name = "volumes") val volumes: List<String> = emptyList(),
+  @param:Json(name = "total_entries") val totalEntries: Int = 0
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiCitationSearchItem(
+  @param:Json(name = "id") val id: Long,
+  @param:Json(name = "narrator_id") val narratorId: Long? = null,
+  @param:Json(name = "book_title") val bookTitle: String,
+  @param:Json(name = "edition") val edition: String? = null,
+  @param:Json(name = "volume") val volume: String,
+  @param:Json(name = "page") val page: String,
+  @param:Json(name = "entry_no") val entryNo: String? = null,
+  @param:Json(name = "heading_display") val headingDisplay: String,
+  @param:Json(name = "body_display") val bodyDisplay: String,
+  @param:Json(name = "drive_url") val driveUrl: String? = null,
+  @param:Json(name = "match_score") val matchScore: Double = 0.0
+)
+
+@JsonClass(generateAdapter = true)
+data class ApiDeterministicSearchResponse(
+  @param:Json(name = "query") val query: String = "",
+  @param:Json(name = "normalized_query") val normalizedQuery: String = "",
+  @param:Json(name = "book_title") val bookTitle: String? = null,
+  @param:Json(name = "volume") val volume: String? = null,
+  @param:Json(name = "total_count") val totalCount: Int = 0,
+  @param:Json(name = "execution_time_ms") val executionTimeMs: Double = 0.0,
+  @param:Json(name = "limit") val limit: Int = 25,
+  @param:Json(name = "offset") val offset: Int = 0,
+  @param:Json(name = "citations") val citations: List<ApiCitationSearchItem> = emptyList()
+)
+

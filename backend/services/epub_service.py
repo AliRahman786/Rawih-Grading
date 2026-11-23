@@ -1,17 +1,27 @@
+import hashlib
+import html
 import io
 import logging
 import re
+import unicodedata
+import urllib.parse
 import xml.etree.ElementTree as ET
 import zipfile
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
-from backend.services.arabic_normalizer import ArabicTextNormalizer
+from backend.services.arabic_normalizer import ArabicTextNormalizer, normalize_arabic
 
 logger = logging.getLogger("rawihgrading.epub_service")
 
+# Regex to strip <script> and <style> blocks completely before tag removal
+SCRIPT_STYLE_REGEX = re.compile(r"<(?:script|style)\b[^>]*>.*?</(?:script|style)>", re.IGNORECASE | re.DOTALL)
+
 # Regex to strip all HTML/XML tags
 HTML_TAG_REGEX = re.compile(r"<[^>]+>")
+
+# Invisible zero-width marks sometimes inserted by Shamela / Word exports
+INVISIBLE_CHARS_REGEX = re.compile(r"[\u200B-\u200F\uFEFF]")
 
 # Common printed page header/footer markers in Arabic classical books
 # Matches: [ص: 123], [ص: ١٢٣], (ص: 123), [ص 123], صفحة 123, ص: 123
@@ -20,11 +30,13 @@ ARABIC_PRINTED_PAGE_REGEX = re.compile(
     re.IGNORECASE
 )
 
+# Numbered narrator entry heading pattern (Shamela / classical Rijal editions):
+# Examples: "4512 - مالك بن أنس", "١٢٣ - أبو هريرة", "[145] سفيان الثوري", "(12) شعبة بن الحجاج"
+NUMBERED_ENTRY_HEADING_REGEX = re.compile(
+    r"^\s*(?:\[|\()?\s*([0-9\u0660-\u0669]{1,6})\s*(?:\]|\))?\s*[-–—:\.\)]\s*(.+)$"
+)
+
 # EPUB 3 / HTML pagebreak patterns:
-# 1. <span epub:type="pagebreak" id="page145" title="145"/>
-# 2. <a epub:type="pagebreak" title="145"/>
-# 3. <span class="page" title="145"/> or data-page="145"
-# 4. <a id="p145"/> or <span id="page_145"/>
 PAGEBREAK_TAG_REGEX = re.compile(
     r"""<(?:span|a|div|p)\b[^>]*(?:epub:type=["']pagebreak["']|class=["'][^"']*page(?:break|-number)?[^"']*["']|id=["'](?:page_?|p-?)([0-9\u0660-\u0669]+)["'])[^>]*>""",
     re.IGNORECASE
@@ -35,10 +47,16 @@ PAGE_ATTR_REGEX = re.compile(
     re.IGNORECASE
 )
 
-# Chapter heading tags: <h1>...</h1>, <h2>...</h2>, <h3>...</h3>, <title>...</title>
+# Chapter heading tags: <h1>...</h1> through <h6>...</h6>, <title>...</title>
 HEADING_REGEX = re.compile(
-    r"<h[1-3][^>]*>(.*?)</h[1-3]>|<title[^>]*>(.*?)</title>",
+    r"<h[1-6][^>]*>(.*?)</h[1-6]>|<title[^>]*>(.*?)</title>",
     re.IGNORECASE | re.DOTALL
+)
+
+# Block-level element splitter for detecting headings inside a chapter
+HTML_BLOCK_SPLIT_REGEX = re.compile(
+    r"(<h[1-6][^>]*>.*?</h[1-6]>|<p\b[^>]*>.*?</p>|<div\b[^>]*>.*?</div>|<li\b[^>]*>.*?</li>)",
+    re.IGNORECASE | re.DOTALL,
 )
 
 # Eastern Arabic numerals to standard ASCII digits
@@ -66,26 +84,40 @@ def parse_page_number_to_int(raw: str) -> Optional[int]:
         return None
 
 
+def collapse_whitespace(text: str) -> str:
+    return re.sub(r"\s+", " ", text or "").strip()
+
+
+def verify_verbatim_in_source(heading_display: str, source_text: str) -> bool:
+    """
+    Mandatory Anti-Hallucination Gate:
+    Verifies that `heading_display` appears verbatim inside the raw chapter/page text
+    after collapsing whitespace.
+    """
+    h = collapse_whitespace(heading_display)
+    src = collapse_whitespace(source_text)
+    if not h or not src:
+        return False
+    return h in src
+
+
 def clean_html_to_arabic_text(html_content: str) -> str:
     """
-    Strips HTML tags, collapses excessive whitespace, and decodes standard entities.
+    Strips scripts/styles and HTML tags, decodes ALL HTML entities (named & numeric),
+    removes invisible zero-width formatting characters, and normalizes line whitespace.
     """
     if not html_content:
         return ""
-    # Replace breaks and paragraphs with newlines
-    text = re.sub(r"<(?:p|br|div|tr|li)[^>]*>", "\n", html_content, flags=re.IGNORECASE)
+    text = SCRIPT_STYLE_REGEX.sub(" ", html_content)
+    # Replace block/line break tags with newlines so narrator entries stay cleanly separated
+    text = re.sub(r"</?(?:p|br|div|tr|li|h[1-6]|section|article)[^>]*>", "\n", text, flags=re.IGNORECASE)
     # Remove all remaining tags
     text = HTML_TAG_REGEX.sub(" ", text)
-    # Decode common HTML entities
-    text = (
-        text.replace("&nbsp;", " ")
-        .replace("&amp;", "&")
-        .replace("&quot;", '"')
-        .replace("&apos;", "'")
-        .replace("&lt;", "<")
-        .replace("&gt;", ">")
-    )
-    # Clean whitespace
+    # Decode named and numeric HTML entities (e.g. &nbsp;, &#1605;, &#x645;)
+    text = html.unescape(text)
+    text = text.replace("\u00A0", " ")
+    text = INVISIBLE_CHARS_REGEX.sub("", text)
+    text = unicodedata.normalize("NFC", text)
     lines = [re.sub(r"[ \t]+", " ", line).strip() for line in text.splitlines()]
     return "\n".join(line for line in lines if line)
 
@@ -108,6 +140,20 @@ class EpubPageData:
     text_arabic: str
     character_count: int
     searchable_text: str = ""
+
+
+@dataclass
+class EpubNarratorEntry:
+    book_title: str
+    volume: str
+    page: str
+    entry_no: Optional[str]
+    heading_display: str
+    heading_norm: str
+    body_display: str
+    body_norm: str
+    ref_hash: str
+    source_chapter: str = ""
 
 
 @dataclass
@@ -200,10 +246,26 @@ class EpubService:
         total_arabic_chars = 0
         total_chars = 0
 
+        # Build lookup maps for zip members (exact, URL-decoded, and lowercased)
+        zip_names = zf.namelist()
+        zip_exact = set(zip_names)
+        zip_decoded = {urllib.parse.unquote(name): name for name in zip_names}
+        zip_lower = {urllib.parse.unquote(name).lower(): name for name in zip_names}
+
         for file_path in spine_files:
-            if file_path not in zf.namelist():
+            resolved_member = None
+            if file_path in zip_exact:
+                resolved_member = file_path
+            elif file_path in zip_decoded:
+                resolved_member = zip_decoded[file_path]
+            elif urllib.parse.unquote(file_path) in zip_exact:
+                resolved_member = urllib.parse.unquote(file_path)
+            elif urllib.parse.unquote(file_path).lower() in zip_lower:
+                resolved_member = zip_lower[urllib.parse.unquote(file_path).lower()]
+
+            if not resolved_member:
                 continue
-            html_raw = zf.read(file_path).decode("utf-8", errors="replace")
+            html_raw = zf.read(resolved_member).decode("utf-8", errors="replace")
             chapter_title = cls._extract_chapter_title(html_raw) or f"Section {len(chapters_detected) + 1}"
             if chapter_title not in chapters_detected:
                 chapters_detected.append(chapter_title)
@@ -340,15 +402,15 @@ class EpubService:
         spine_files: List[str] = []
         for idref in spine_ids:
             if idref in manifest:
-                href = manifest[idref]
+                href = urllib.parse.unquote(manifest[idref].split("#", 1)[0])
                 full_path = opf_dir + href if opf_dir and not href.startswith("/") else href
-                # Normalize relative paths like OEBPS/../OEBPS/
                 normalized_path = cls._normalize_zip_path(full_path)
                 spine_files.append(normalized_path)
 
         # Fallback: if spine was empty, take all manifest html files in sorted order
         if not spine_files:
-            for href in sorted(manifest.values()):
+            for raw_href in sorted(manifest.values()):
+                href = urllib.parse.unquote(raw_href.split("#", 1)[0])
                 full_path = opf_dir + href if opf_dir and not href.startswith("/") else href
                 spine_files.append(cls._normalize_zip_path(full_path))
 
@@ -369,8 +431,9 @@ class EpubService:
         for match in HEADING_REGEX.finditer(html_content):
             val = match.group(1) or match.group(2)
             if val:
-                cleaned = HTML_TAG_REGEX.sub("", val).strip()
-                if cleaned and len(cleaned) < 150:
+                cleaned = html.unescape(HTML_TAG_REGEX.sub("", val)).strip()
+                cleaned = INVISIBLE_CHARS_REGEX.sub("", cleaned)
+                if cleaned and len(cleaned) < 200:
                     return cleaned
         return None
 
@@ -454,3 +517,152 @@ class EpubService:
                 segments.append((current_page, default_chapter, chunk))
 
         return segments or [(None, default_chapter, html_content)]
+
+    @classmethod
+    def extract_narrator_entries(
+        cls,
+        report: EpubExtractionReport,
+        book_title: str,
+        volume: str = "1",
+    ) -> Tuple[List[EpubNarratorEntry], int]:
+        """
+        Extracts structured verbatim narrator biography entries from an `EpubExtractionReport`
+        suitable for direct bulk-insertion into Neon PostgreSQL `narrator_refs`.
+
+        Features:
+        - Detects Shamela / classical numbered narrator headings (`4512 - مالك بن أنس`,
+          `١٢٣ - أبو هريرة`, `[145] سفيان الثوري`) within each page/chapter.
+        - Falls back cleanly to chapter/first-line verbatim headings when a page has no
+          numbered headings so ZERO valid EPUB pages are ever silently lost.
+        - Enforces the mandatory Anti-Hallucination Gate: every `heading_display` must exist
+          verbatim in the source page text after whitespace collapse.
+        - Produces deterministic `ref_hash` for idempotent upsert/deduplication.
+        """
+        entries: List[EpubNarratorEntry] = []
+        rejected = 0
+        seen_hashes = set()
+        clean_book_title = book_title.strip()
+        clean_volume = str(volume).strip() or "1"
+
+        def _make_ref_hash(page_str: str, entry_no: Optional[str], heading_norm: str, body_norm: str, idx: int) -> str:
+            payload = f"{clean_book_title}|{clean_volume}|{page_str}|{entry_no or ''}|{heading_norm}|{body_norm[:200]}|{idx}"
+            return hashlib.sha256(payload.encode("utf-8")).hexdigest()
+
+        def _emit(
+            page_str: str,
+            entry_no: Optional[str],
+            heading_display: str,
+            body_display: str,
+            source_text: str,
+            chapter_label: str,
+        ) -> None:
+            nonlocal rejected
+            h_disp = collapse_whitespace(heading_display)
+            b_disp = body_display.strip()
+            if not h_disp or not b_disp:
+                return
+            if not verify_verbatim_in_source(h_disp, source_text):
+                rejected += 1
+                logger.warning("Rejected entry failing verbatim gate: %r", h_disp[:80])
+                return
+
+            h_norm = normalize_arabic(h_disp)
+            b_norm = normalize_arabic(b_disp)
+            if not h_norm and not b_norm:
+                return
+
+            rhash = _make_ref_hash(page_str, entry_no, h_norm, b_norm, len(entries))
+            if rhash in seen_hashes:
+                return
+            seen_hashes.add(rhash)
+
+            entries.append(
+                EpubNarratorEntry(
+                    book_title=clean_book_title,
+                    volume=clean_volume,
+                    page=page_str,
+                    entry_no=entry_no,
+                    heading_display=h_disp,
+                    heading_norm=h_norm,
+                    body_display=b_disp,
+                    body_norm=b_norm,
+                    ref_hash=rhash,
+                    source_chapter=chapter_label,
+                )
+            )
+
+        for page_data in report.pages:
+            raw_text = (page_data.text_arabic or "").strip()
+            if not raw_text:
+                continue
+
+            page_str = str(
+                page_data.printed_page_number
+                if page_data.printed_page_number is not None
+                else page_data.page_index
+            )
+            chapter_label = (page_data.chapter_title or "").strip()
+            lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
+            if not lines:
+                continue
+
+            # Detect numbered biographical entries inside the page
+            entry_starts: List[Tuple[int, str, str]] = []
+            for idx, line in enumerate(lines):
+                m = NUMBERED_ENTRY_HEADING_REGEX.match(line)
+                if m and len(line) <= 220:
+                    entry_num_int = parse_page_number_to_int(m.group(1))
+                    heading_part = m.group(2).strip()
+                    # Ensure heading part contains Arabic letters (not just page numbers or footnotes)
+                    if heading_part and re.search(r"[\u0600-\u06FF]", heading_part):
+                        entry_starts.append(
+                            (idx, str(entry_num_int) if entry_num_int is not None else m.group(1), line)
+                        )
+
+            if entry_starts:
+                # Preserve any preface lines before the first numbered entry on the page
+                first_idx = entry_starts[0][0]
+                if first_idx > 0:
+                    preface_lines = lines[:first_idx]
+                    preface_heading = (
+                        chapter_label
+                        if (chapter_label and verify_verbatim_in_source(chapter_label, raw_text))
+                        else preface_lines[0][:200]
+                    )
+                    _emit(
+                        page_str=page_str,
+                        entry_no=None,
+                        heading_display=preface_heading,
+                        body_display="\n".join(preface_lines),
+                        source_text=raw_text,
+                        chapter_label=chapter_label,
+                    )
+
+                for pos, (start_line_idx, parsed_entry_no, raw_heading_line) in enumerate(entry_starts):
+                    end_line_idx = entry_starts[pos + 1][0] if (pos + 1) < len(entry_starts) else len(lines)
+                    block_lines = lines[start_line_idx:end_line_idx]
+                    block_body = "\n".join(block_lines)
+                    _emit(
+                        page_str=page_str,
+                        entry_no=parsed_entry_no,
+                        heading_display=raw_heading_line,
+                        body_display=block_body,
+                        source_text=raw_text,
+                        chapter_label=chapter_label,
+                    )
+            else:
+                # Fallback: index entire page with verbatim chapter heading or first line
+                if chapter_label and verify_verbatim_in_source(chapter_label, raw_text):
+                    heading_choice = chapter_label
+                else:
+                    heading_choice = lines[0][:200]
+                _emit(
+                    page_str=page_str,
+                    entry_no=None,
+                    heading_display=heading_choice,
+                    body_display=raw_text,
+                    source_text=raw_text,
+                    chapter_label=chapter_label,
+                )
+
+        return entries, rejected

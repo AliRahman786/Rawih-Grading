@@ -992,11 +992,75 @@ class BookIndexingPipeline:
             db.query(BookPage).filter(BookPage.volume_id == volume.id).delete()
         db.flush()
 
+        # Resolve clickable Google Drive URL if EPUB was stored on Google Drive
+        drive_url = None
+        storage_uri = getattr(volume, "epub_storage_path", None) or ""
+        if storage_uri.startswith("gdrive://"):
+            gdrive_file_id = storage_uri[len("gdrive://"):].split("/", 1)[0].strip()
+            if gdrive_file_id:
+                drive_url = f"https://drive.google.com/file/d/{gdrive_file_id}/view"
+
+        # Extract verbatim narrator entries with mandatory Anti-Hallucination Gate
+        canonical_book_title = (book.title_arabic or book.title_english).strip()
+        volume_str = str(volume_number)
+        narrator_entries, rejected_entries = EpubService.extract_narrator_entries(
+            report=report,
+            book_title=canonical_book_title,
+            volume=volume_str,
+        )
+
+        # Idempotently replace prior narrator_refs rows for this (book_title, volume)
+        from backend.models.narrator_ref import NarratorRef
+
+        try:
+            db.query(NarratorRef).filter(
+                NarratorRef.book_title == canonical_book_title,
+                NarratorRef.volume == volume_str,
+            ).delete(synchronize_session=False)
+        except Exception:
+            db.query(NarratorRef).filter(
+                NarratorRef.book_title == canonical_book_title,
+                NarratorRef.volume == volume_str,
+            ).delete()
+        db.flush()
+
+        # Bulk-insert narrator_refs in 500-row batches (Render 512 MB RAM safe & fast over Neon)
+        batch_size = 500
+        for start in range(0, len(narrator_entries), batch_size):
+            chunk = narrator_entries[start : start + batch_size]
+            db.add_all(
+                [
+                    NarratorRef(
+                        narrator_id=None,
+                        book_title=entry.book_title,
+                        edition=getattr(book, "edition", None),
+                        volume=entry.volume,
+                        page=entry.page,
+                        entry_no=entry.entry_no,
+                        drive_url=drive_url,
+                        heading_display=entry.heading_display,
+                        heading_norm=entry.heading_norm,
+                        body_display=entry.body_display,
+                        body_norm=entry.body_norm,
+                        ref_hash=entry.ref_hash,
+                    )
+                    for entry in chunk
+                ]
+            )
+            db.flush()
+
         total_statements = 0
         total_citations = 0
         narrators_seen = set()
 
-        # Index each EPUB page / chapter segment
+        # Also preserve BookPage indexing for legacy citation-connection & page viewer compatibility
+        existing_narrator_count = 0
+        try:
+            existing_narrator_count = db.query(func.count(Narrator.id)).scalar() or 0
+        except Exception:
+            existing_narrator_count = 0
+
+        page_batch: List[BookPage] = []
         for page_data in report.pages:
             book_page = BookPage(
                 id=str(uuid.uuid4()),
@@ -1014,29 +1078,40 @@ class BookIndexingPipeline:
                 ocr_confidence=100,
                 needs_manual_review=False,
             )
-            db.add(book_page)
-            db.flush()
-
-            # Identify narrator and scholarly statements
-            matched_narrator = cls._match_narrator_on_page(
-                db=db,
-                page_text_arabic=page_data.text_arabic,
-                searchable_text=page_data.searchable_text,
-            )
-            if matched_narrator:
-                narrators_seen.add(getattr(matched_narrator, "id", None))
-                stmt_cnt, cit_cnt = cls._extract_and_verify_page_statements(
+            if existing_narrator_count > 0:
+                db.add(book_page)
+                db.flush()
+                matched_narrator = cls._match_narrator_on_page(
                     db=db,
-                    book=book,
-                    volume=volume,
-                    page=book_page,
-                    logs=[],
+                    page_text_arabic=page_data.text_arabic,
+                    searchable_text=page_data.searchable_text,
                 )
-                total_statements += stmt_cnt
-                total_citations += cit_cnt
+                if matched_narrator:
+                    narrators_seen.add(getattr(matched_narrator, "id", None))
+                    stmt_cnt, cit_cnt = cls._extract_and_verify_page_statements(
+                        db=db,
+                        book=book,
+                        volume=volume,
+                        page=book_page,
+                        logs=[],
+                    )
+                    total_statements += stmt_cnt
+                    total_citations += cit_cnt
+            else:
+                page_batch.append(book_page)
+                if len(page_batch) >= batch_size:
+                    db.add_all(page_batch)
+                    db.flush()
+                    page_batch.clear()
+
+        if page_batch:
+            db.add_all(page_batch)
+            db.flush()
 
         db.commit()
         db.refresh(volume)
+
+        sample_headings = [e.heading_display[:120] for e in narrator_entries[:5]]
 
         return EpubUploadResponse(
             book_id=book.id,
@@ -1048,6 +1123,8 @@ class BookIndexingPipeline:
             author_english=book.author_english,
             total_pages_indexed=len(report.pages),
             chapters_indexed=len(report.chapters_detected),
+            entries_indexed=len(narrator_entries),
+            sample_headings=sample_headings,
             narrators_matched=len(narrators_seen),
             statements_extracted=total_statements,
             citations_recorded=total_citations,
@@ -1060,11 +1137,168 @@ class BookIndexingPipeline:
             storage_backend=volume.epub_storage_backend,
             status="INDEXED",
             message=(
-                f"Stored EPUB at {volume.epub_storage_path} and indexed {len(report.pages)} EPUB pages "
-                f"across {len(report.chapters_detected)} chapters into the search engine."
+                f"Stored EPUB at {volume.epub_storage_path} and indexed {len(narrator_entries)} searchable "
+                f"entries ({len(report.pages)} pages, {len(report.chapters_detected)} chapters"
+                + (f", {rejected_entries} rejected by verbatim gate" if rejected_entries else "")
+                + ") into Neon `narrator_refs`."
             ),
             indexed_at=datetime.now(timezone.utc),
         )
+
+    @classmethod
+    def reindex_epubs_to_narrator_refs(cls, db: Session) -> Dict:
+        """
+        Re-indexes all previously uploaded EPUB volumes (either from Google Drive / storage
+        or from existing `book_pages` with extraction_method='EPUB') directly into `narrator_refs`.
+        Allows instant recovery of EPUBs uploaded before the `narrator_refs` table was wired.
+        """
+        from backend.models.narrator_ref import NarratorRef
+        from backend.services.epub_service import EpubExtractionReport, EpubMetadata, EpubPageData
+
+        volumes = db.query(BookVolume).all()
+        reindexed_volumes = 0
+        total_entries_written = 0
+        details: List[Dict] = []
+
+        for vol in volumes:
+            has_epub = bool(getattr(vol, "epub_storage_path", None) or getattr(vol, "epub_gcs_object_name", None))
+            epub_pages = (
+                db.query(BookPage)
+                .filter(BookPage.volume_id == vol.id)
+                .order_by(BookPage.pdf_page_number.asc())
+                .all()
+            )
+            if not has_epub and not epub_pages:
+                continue
+
+            book = db.query(Book).filter(Book.id == vol.book_id).first()
+            if not book:
+                continue
+
+            canonical_book_title = (book.title_arabic or book.title_english).strip()
+            volume_str = str(vol.volume_number)
+            drive_url = None
+            storage_uri = (getattr(vol, "epub_storage_path", None) or "").strip()
+            storage_backend = (getattr(vol, "storage_backend", None) or "").strip().lower()
+            obj_name = (getattr(vol, "epub_gcs_object_name", None) or "").strip()
+            if storage_uri.startswith("gdrive://"):
+                fid = storage_uri[len("gdrive://"):].split("/", 1)[0].strip()
+                if fid:
+                    drive_url = f"https://drive.google.com/file/d/{fid}/view"
+            elif storage_uri.startswith(("https://", "http://")):
+                drive_url = storage_uri
+            elif storage_backend == "google_drive" and obj_name:
+                drive_url = f"https://drive.google.com/file/d/{obj_name}/view"
+
+            report = None
+            source_used = "book_pages"
+            if has_epub:
+                try:
+                    raw_epub = StorageService.read_epub_bytes(
+                        book_id=book.id,
+                        volume_number=vol.volume_number,
+                        db=db,
+                        volume=vol,
+                    )
+                    parsed = EpubService.validate_and_extract_epub(
+                        epub_bytes=raw_epub,
+                        manual_title=book.title_arabic,
+                        manual_author=book.author_arabic,
+                    )
+                    if parsed.status == "ACCEPTED" and parsed.pages:
+                        report = parsed
+                        source_used = "stored_epub"
+                except Exception as exc:
+                    logger.warning("Re-index fallback to book_pages for %s vol %s: %s", book.id, vol.volume_number, exc)
+
+            if report is None and epub_pages:
+                rebuilt_pages = [
+                    EpubPageData(
+                        page_index=int(p.pdf_page_number or (i + 1)),
+                        printed_page_number=p.printed_page_number,
+                        chapter_title=getattr(p, "chapter_title", None),
+                        text_arabic=p.page_text_arabic or "",
+                        character_count=len(p.page_text_arabic or ""),
+                        searchable_text=p.searchable_text or "",
+                    )
+                    for i, p in enumerate(epub_pages)
+                    if (p.page_text_arabic or "").strip()
+                ]
+                report = EpubExtractionReport(
+                    status="ACCEPTED",
+                    total_pages=len(rebuilt_pages),
+                    chapters_detected=[],
+                    total_arabic_characters=sum(p.character_count for p in rebuilt_pages),
+                    overall_arabic_ratio=1.0,
+                    metadata=EpubMetadata(title=book.title_arabic, creator=book.author_arabic),
+                    pages=rebuilt_pages,
+                )
+
+            if report is None or not report.pages:
+                continue
+
+            entries, _ = EpubService.extract_narrator_entries(
+                report=report,
+                book_title=canonical_book_title,
+                volume=volume_str,
+            )
+            if not entries:
+                continue
+
+            try:
+                db.query(NarratorRef).filter(
+                    NarratorRef.book_title == canonical_book_title,
+                    NarratorRef.volume == volume_str,
+                ).delete(synchronize_session=False)
+            except Exception:
+                db.query(NarratorRef).filter(
+                    NarratorRef.book_title == canonical_book_title,
+                    NarratorRef.volume == volume_str,
+                ).delete()
+            db.flush()
+
+            for start in range(0, len(entries), 500):
+                chunk = entries[start : start + 500]
+                db.add_all(
+                    [
+                        NarratorRef(
+                            narrator_id=None,
+                            book_title=e.book_title,
+                            edition=getattr(book, "edition", None),
+                            volume=e.volume,
+                            page=e.page,
+                            entry_no=e.entry_no,
+                            drive_url=drive_url,
+                            heading_display=e.heading_display,
+                            heading_norm=e.heading_norm,
+                            body_display=e.body_display,
+                            body_norm=e.body_norm,
+                            ref_hash=e.ref_hash,
+                        )
+                        for e in chunk
+                    ]
+                )
+                db.flush()
+
+            reindexed_volumes += 1
+            total_entries_written += len(entries)
+            details.append(
+                {
+                    "book_id": book.id,
+                    "book_title": canonical_book_title,
+                    "volume": volume_str,
+                    "entries_indexed": len(entries),
+                    "source": source_used,
+                }
+            )
+
+        db.commit()
+        return {
+            "status": "completed",
+            "volumes_reindexed": reindexed_volumes,
+            "total_entries_indexed": total_entries_written,
+            "details": details,
+        }
 
     @classmethod
     def save_pdf_to_customer_library(

@@ -345,4 +345,106 @@ class RawihViewModelTest {
       resolvedUrl.getOrNull()
     )
   }
+
+  @Test
+  fun testArabicNormalizer_matchesPythonNormalizerExactly() {
+    val raw = "  أَحْمَـــدُ\u200f  بْنُ  إِبْرَاهِيمَ  الْأَصْبَحِيُّ  عَلَى  طَرِيقَةِ  السُّنَّةِ  "
+    assertEquals(
+      "احمد بن ابراهيم الاصبحي علي طريقه السنه",
+      com.example.util.ArabicNormalizer.normalize(raw)
+    )
+    assertEquals(
+      "ادم اسلام احمد اسم موسي رحمه كتاب",
+      com.example.util.ArabicNormalizer.normalize("آدم إسلام أحمد ٱسم موسى رحمة کتاب")
+    )
+    assertEquals("", com.example.util.ArabicNormalizer.normalize("   \t\n  "))
+  }
+
+  @Test
+  fun testDynamicIndexedBooks_startsEmptyAndFiltersDeterministically() {
+    val initialState = viewModel.uiState.value
+    assertTrue("indexedBooks must start empty with zero hardcoded books", initialState.indexedBooks.isEmpty())
+    assertNull("selectedBookTitleFilter must default to null (All Indexed Books)", initialState.selectedBookTitleFilter)
+
+    val dynamicBooks = listOf(
+      IndexedBookInfo(bookTitle = "التاريخ الكبير", volumes = listOf("1", "2"), totalEntries = 1420),
+      IndexedBookInfo(bookTitle = "تهذيب الكمال", volumes = listOf("1"), totalEntries = 890)
+    )
+    RawihRepository.resetStateForTesting(indexedBooks = dynamicBooks)
+
+    assertEquals(2, viewModel.uiState.value.indexedBooks.size)
+    viewModel.selectBookTitleFilter("التاريخ الكبير")
+    assertEquals("التاريخ الكبير", viewModel.uiState.value.selectedBookTitleFilter)
+    viewModel.selectBookTitleFilter(null)
+    assertNull(viewModel.uiState.value.selectedBookTitleFilter)
+  }
+
+  @Test
+  fun testVerbatimGradingBadges_detectsOnlyAttestedTermsWithoutHallucination() {
+    val thiqahBadges = com.example.ui.components.detectVerbatimGradingBadges(
+      "مالك بن أنس: إمام دار الهجرة ثقة ثبت حجة"
+    )
+    assertTrue(thiqahBadges.any { it.labelEnglish == "Thiqah Thabt" })
+    assertEquals(com.example.ui.components.GradingBadgeSeverity.HIGH_TRUST, thiqahBadges.first().severity)
+
+    val daifBadges = com.example.ui.components.detectVerbatimGradingBadges(
+      "قال النسائي: ضعيف الحديث متروك"
+    )
+    assertTrue(daifBadges.any { it.labelEnglish == "Da'if" })
+    assertTrue(daifBadges.any { it.labelEnglish == "Matruk" })
+
+    val neutralBadges = com.example.ui.components.detectVerbatimGradingBadges(
+      "روى عن أهل المدينة وسكن الكوفة"
+    )
+    assertTrue("Neutral text without Jarh/Ta'dil terms must not fabricate badges", neutralBadges.isEmpty())
+  }
+
+  @Test
+  fun testDeterministicSearchAndIndexedBooksMoshiDeserialization() {
+    val moshi = com.squareup.moshi.Moshi.Builder().build()
+
+    val searchAdapter = moshi.adapter(com.example.data.api.ApiDeterministicSearchResponse::class.java)
+    val searchJson = """
+      {
+        "query": "مالك بن أنس",
+        "normalized_query": "مالك بن انس",
+        "book_title": "التاريخ الكبير",
+        "total_count": 1,
+        "execution_time_ms": 14.2,
+        "limit": 25,
+        "offset": 0,
+        "citations": [
+          {
+            "id": 901,
+            "narrator_id": 42,
+            "book_title": "التاريخ الكبير",
+            "edition": "دائرة المعارف العثمانية",
+            "volume": "7",
+            "page": "310",
+            "entry_no": "4512",
+            "heading_display": "4512 - مالك بن أنس",
+            "body_display": "إمام دار الهجرة ثقة ثبت حجة.",
+            "drive_url": "https://drive.google.com/file/d/abc123/view",
+            "match_score": 10.0
+          }
+        ]
+      }
+    """.trimIndent()
+    val parsed = searchAdapter.fromJson(searchJson)!!
+    assertEquals(1, parsed.totalCount)
+    assertEquals("مالك بن انس", parsed.normalizedQuery)
+    assertEquals(1, parsed.citations.size)
+    assertEquals("4512", parsed.citations.first().entryNo)
+    assertEquals(10.0, parsed.citations.first().matchScore, 0.001)
+    assertEquals("https://drive.google.com/file/d/abc123/view", parsed.citations.first().driveUrl)
+
+    val indexedAdapter = moshi.adapter(com.example.data.api.ApiIndexedBook::class.java)
+    val indexedBook = indexedAdapter.fromJson(
+      """{"book_title":"التاريخ الكبير","volumes":["1","2"],"total_entries":512}"""
+    )!!
+    assertEquals("التاريخ الكبير", indexedBook.bookTitle)
+    assertEquals(listOf("1", "2"), indexedBook.volumes)
+    assertEquals(512, indexedBook.totalEntries)
+  }
 }
+

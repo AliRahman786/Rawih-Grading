@@ -89,12 +89,12 @@ fun BookLibraryScreen(
   val context = LocalContext.current
   var showUploadForm by remember { mutableStateOf(false) }
   var uploadMode by remember { mutableStateOf("EPUB_SEARCH") } // "EPUB_SEARCH" or "LIBRARY_PDF"
-  var bookIdInput by remember { mutableStateOf("tahdhib_al_kamal") }
+  var bookIdInput by remember { mutableStateOf("") }
   var volumeInput by remember { mutableStateOf("1") }
-  var titleArabicInput by remember { mutableStateOf("تهذيب الكمال في أسماء الرجال") }
-  var titleEnglishInput by remember { mutableStateOf("Tahdhib al-Kamal") }
-  var authorArabicInput by remember { mutableStateOf("جمال الدين المزي") }
-  var authorEnglishInput by remember { mutableStateOf("Jamal al-Din al-Mizzi") }
+  var titleArabicInput by remember { mutableStateOf("") }
+  var titleEnglishInput by remember { mutableStateOf("") }
+  var authorArabicInput by remember { mutableStateOf("") }
+  var authorEnglishInput by remember { mutableStateOf("") }
   var selectedFilename by remember { mutableStateOf<String?>(null) }
   var selectedFileBytes by remember { mutableStateOf<ByteArray?>(null) }
 

@@ -11,7 +11,7 @@ from fastapi.responses import JSONResponse
 from backend.api.v1.endpoints import admin_web
 from backend.api.v1.router import api_v1_router
 from backend.config import get_settings
-from backend.database import SessionLocal, check_db_connection
+from backend.database import SessionLocal, check_db_connection, close_db_pool
 from backend.logging_config import setup_logging
 from backend.schemas.error import ErrorDetail, ErrorResponse
 from backend.schemas.health import HealthResponse
@@ -97,6 +97,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
     yield
 
     logger.info(f"Shutting down {settings.PROJECT_NAME} gracefully")
+    close_db_pool()
 
 
 import fastapi.routing as _fastapi_routing

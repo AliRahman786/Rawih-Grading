@@ -3,6 +3,7 @@ from backend.models.base import TimeStampedModel
 from backend.models.user import User
 from backend.models.book import Book, BookVolume, BookPage
 from backend.models.narrator import Narrator, NarratorAlias, NarratorRelationship
+from backend.models.narrator_ref import NarratorRef
 from backend.models.scholar import Scholar
 from backend.models.statement import ScholarlyStatement, Citation
 from backend.models.index_job import IndexJob
@@ -18,6 +19,7 @@ __all__ = [
     "Narrator",
     "NarratorAlias",
     "NarratorRelationship",
+    "NarratorRef",
     "Scholar",
     "ScholarlyStatement",
     "Citation",

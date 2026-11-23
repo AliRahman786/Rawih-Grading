@@ -41,7 +41,14 @@ data class MainUiState(
   val digitalLibraryVolumes: List<DigitalLibraryVolumeItem> = emptyList(),
   val isDigitalLibraryLoading: Boolean = false,
   val digitalLibraryError: String? = null,
-  val activePdfDocument: ActivePdfDocument? = null
+  val activePdfDocument: ActivePdfDocument? = null,
+  // Deterministic Neon Search Engine State (Zero Hardcoded Books)
+  val indexedBooks: List<IndexedBookInfo> = emptyList(),
+  val selectedBookTitleFilter: String? = null,
+  val citationResults: List<CitationResult> = emptyList(),
+  val citationSearchSummary: CitationSearchSummary? = null,
+  val isWakingServer: Boolean = false,
+  val isSearchLoading: Boolean = false
 )
 
 class MainViewModel : ViewModel() {
@@ -166,6 +173,48 @@ class MainViewModel : ViewModel() {
         _uiState.update { it.copy(activePdfDocument = doc) }
       }
     }
+
+    viewModelScope.launch {
+      RawihRepository.indexedBooks.collect { indexed ->
+        _uiState.update { state ->
+          val validFilter = if (state.selectedBookTitleFilter != null &&
+            indexed.none { it.bookTitle == state.selectedBookTitleFilter }
+          ) {
+            null
+          } else {
+            state.selectedBookTitleFilter
+          }
+          state.copy(
+            indexedBooks = indexed,
+            selectedBookTitleFilter = validFilter
+          )
+        }
+      }
+    }
+
+    viewModelScope.launch {
+      RawihRepository.citationResults.collect { citations ->
+        _uiState.update { it.copy(citationResults = citations) }
+      }
+    }
+
+    viewModelScope.launch {
+      RawihRepository.citationSearchSummary.collect { summary ->
+        _uiState.update { it.copy(citationSearchSummary = summary) }
+      }
+    }
+
+    viewModelScope.launch {
+      RawihRepository.isWakingServer.collect { waking ->
+        _uiState.update { it.copy(isWakingServer = waking) }
+      }
+    }
+
+    viewModelScope.launch {
+      RawihRepository.isSearchLoading.collect { loading ->
+        _uiState.update { it.copy(isSearchLoading = loading) }
+      }
+    }
   }
 
   fun setTab(tab: NavDestination) {
@@ -194,6 +243,7 @@ class MainViewModel : ViewModel() {
 
   fun refreshBackendData() {
     viewModelScope.launch {
+      RawihRepository.fetchIndexedBooksFromApi()
       RawihRepository.fetchBooksFromApi()
       RawihRepository.fetchCustomerLibrary()
       RawihRepository.fetchNarratorsFromApi()
@@ -201,6 +251,12 @@ class MainViewModel : ViewModel() {
         RawihRepository.refreshBookmarksFromApi()
         RawihRepository.refreshSearchHistoryFromApi()
       }
+    }
+  }
+
+  fun refreshIndexedBooks() {
+    viewModelScope.launch {
+      RawihRepository.fetchIndexedBooksFromApi()
     }
   }
 
@@ -476,14 +532,43 @@ class MainViewModel : ViewModel() {
     }
   }
 
-  fun submitSearch(query: String) {
+  fun selectBookTitleFilter(bookTitle: String?) {
+    val cleanFilter = bookTitle?.trim()?.takeIf { it.isNotEmpty() }
+    _uiState.update { it.copy(selectedBookTitleFilter = cleanFilter) }
+    val activeQuery = _uiState.value.searchQuery.trim()
+    if (activeQuery.isNotEmpty()) {
+      submitSearch(activeQuery, forceRefresh = false)
+    }
+  }
+
+  fun submitSearch(query: String, forceRefresh: Boolean = false) {
     updateSearchQuery(query)
+    val cleanQuery = query.trim()
     val localMatchCount = _uiState.value.filteredNarrators.size
-    RawihRepository.addSearchHistory(query, localMatchCount)
+    if (cleanQuery.isNotEmpty()) {
+      RawihRepository.addSearchHistory(cleanQuery, localMatchCount)
+    }
     viewModelScope.launch {
-      val searchRes = RawihRepository.searchNarratorsApi(query)
-      val finalCount = searchRes.getOrNull()?.size ?: _uiState.value.filteredNarrators.size
-      RawihRepository.recordSearchHistoryApi(query, finalCount)
+      val bookFilter = _uiState.value.selectedBookTitleFilter
+      val citationRes = RawihRepository.searchDeterministicCitations(
+        query = cleanQuery,
+        bookTitleFilter = bookFilter,
+        forceRefresh = forceRefresh
+      )
+      val citationCount = citationRes.getOrNull()?.size ?: 0
+      val finalCount = if (citationCount > 0) citationCount else _uiState.value.filteredNarrators.size
+      if (cleanQuery.isNotEmpty()) {
+        RawihRepository.recordSearchHistoryApi(cleanQuery, finalCount)
+      }
+    }
+  }
+
+  fun refreshActiveSearch() {
+    val activeQuery = _uiState.value.searchQuery.trim()
+    if (activeQuery.isNotEmpty()) {
+      submitSearch(activeQuery, forceRefresh = true)
+    } else {
+      refreshIndexedBooks()
     }
   }
 

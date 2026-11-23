@@ -20,8 +20,10 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.lifecycleScope
 import androidx.lifecycle.viewmodel.compose.viewModel
 import com.example.auth.FirebaseAuthManager
+import com.example.data.RawihRepository
 import com.example.data.firebase.UserSyncProfile
 import com.example.data.firebase.UserSyncRepository
 import com.example.model.NavDestination
@@ -36,6 +38,7 @@ import com.example.viewmodel.MainViewModel
 import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.FirebaseAuth
 import com.google.firebase.auth.FirebaseUser
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class MainActivity : ComponentActivity() {
@@ -44,6 +47,10 @@ class MainActivity : ComponentActivity() {
     enableEdgeToEdge()
 
     runCatching { FirebaseApp.initializeApp(this) }
+    RawihRepository.initialize(applicationContext)
+    lifecycleScope.launch(Dispatchers.IO) {
+      RawihRepository.warmUpServer()
+    }
 
     setContent {
       val context = LocalContext.current
@@ -89,8 +96,10 @@ class MainActivity : ComponentActivity() {
       }
 
       LaunchedEffect(Unit) {
-        if (uiState.allNarrators.isEmpty() && uiState.books.isEmpty()) {
+        if (uiState.allNarrators.isEmpty() && uiState.books.isEmpty() && uiState.indexedBooks.isEmpty()) {
           viewModel.refreshBackendData()
+        } else if (uiState.indexedBooks.isEmpty()) {
+          viewModel.refreshIndexedBooks()
         }
         if (firebaseUser == null) {
           FirebaseAuthManager.attemptAutoSignIn(
@@ -229,6 +238,12 @@ class MainActivity : ComponentActivity() {
                     selectedNarratorId = uiState.selectedNarratorId,
                     searchQuery = uiState.searchQuery,
                     selectedGenerationFilter = uiState.selectedGenerationFilter,
+                    indexedBooks = uiState.indexedBooks,
+                    selectedBookTitleFilter = uiState.selectedBookTitleFilter,
+                    citationResults = uiState.citationResults,
+                    citationSearchSummary = uiState.citationSearchSummary,
+                    isWakingServer = uiState.isWakingServer,
+                    isSearchLoading = uiState.isSearchLoading,
                     language = uiState.currentLanguage,
                     windowDimensions = windowDimensions,
                     activeAiResult = uiState.activeAiResult,
@@ -236,6 +251,9 @@ class MainActivity : ComponentActivity() {
                     aiErrorMessage = uiState.aiErrorMessage,
                     onSearchQueryChange = { viewModel.updateSearchQuery(it) },
                     onSearchSubmit = { viewModel.submitSearch(it) },
+                    onBookFilterSelected = { viewModel.selectBookTitleFilter(it) },
+                    onRefreshSearch = { viewModel.refreshActiveSearch() },
+                    onRefreshIndexedBooks = { viewModel.refreshIndexedBooks() },
                     onGenerationFilterChange = { viewModel.filterByGeneration(it) },
                     onNarratorSelected = { viewModel.selectNarrator(it) },
                     onToggleBookmark = { viewModel.toggleBookmark(it) },

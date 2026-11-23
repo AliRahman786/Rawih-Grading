@@ -5,6 +5,48 @@ from backend.schemas._compat import BaseModel, Field
 from backend.schemas.narrator import NarratorRead
 
 
+class CitationSearchItem(BaseModel):
+    """
+    Verbatim citation row returned from Neon PostgreSQL `narrator_refs` by the
+    deterministic weighted pg_trgm search engine.
+    """
+    id: int
+    narrator_id: Optional[int] = None
+    book_title: str
+    edition: Optional[str] = None
+    volume: str
+    page: str
+    entry_no: Optional[str] = None
+    heading_display: str
+    body_display: str
+    drive_url: Optional[str] = None
+    match_score: float = Field(..., ge=0.0)
+
+
+class IndexedBookSummary(BaseModel):
+    """
+    Dynamic summary of an indexed classical book actually present in Neon `narrator_refs`.
+    """
+    book_title: str
+    volumes: List[str] = []
+    total_entries: int = 0
+
+
+class DeterministicSearchResponse(BaseModel):
+    """
+    Deterministic, zero-hallucination search response returned by `GET /api/v1/search`.
+    """
+    query: str
+    normalized_query: str
+    book_title: Optional[str] = None
+    volume: Optional[str] = None
+    total_count: int = 0
+    execution_time_ms: float = 0.0
+    limit: int = 25
+    offset: int = 0
+    citations: List[CitationSearchItem] = []
+
+
 class BookReferenceItem(BaseModel):
     """
     Source reference information for a retrieved passage from an indexed book volume.
@@ -57,7 +99,7 @@ class NarratorSearchResult(BaseModel):
 
 class SearchEngineResponse(BaseModel):
     """
-    End-to-end response from the RawihGrading narrator search engine.
+    Legacy narrator search engine response preserved for backward-compatible callers/tests.
     """
     query: str
     query_language: str
@@ -67,4 +109,3 @@ class SearchEngineResponse(BaseModel):
     page: int
     limit: int
     results: List[NarratorSearchResult] = []
-

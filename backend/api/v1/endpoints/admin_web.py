@@ -310,6 +310,24 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
       </form>
     </div>
 
+    <!-- Live Indexed Books & Quick Search Verification -->
+    <div class="card" id="searchVerifyCard">
+      <h2>3. Indexed Books in Neon &amp; Live Search Verification</h2>
+      <div class="row-actions" style="margin-top:0; margin-bottom:12px;">
+        <span id="indexedBooksSummary" class="badge">Loading indexed books...</span>
+        <div style="display:flex; gap:8px; flex-wrap:wrap;">
+          <button type="button" id="refreshIndexedBtn" class="btn btn-secondary">Refresh Indexed Books</button>
+          <button type="button" id="reindexEpubsBtn" class="btn btn-secondary">Re-index Existing EPUBs</button>
+        </div>
+      </div>
+      <div id="indexedBooksList" class="hint" style="margin-bottom:14px;">No indexed books loaded yet.</div>
+      <form id="quickSearchForm" style="display:flex; gap:8px; flex-wrap:wrap;">
+        <input id="quickSearchInput" type="text" dir="rtl" lang="ar" placeholder="ابحث عن اسم راوٍ للتحقق الفوري (مثال: مالك بن أنس)..." style="flex:1; min-width:220px;" />
+        <button type="submit" id="quickSearchBtn" class="btn btn-primary">Test Search</button>
+      </form>
+      <div id="quickSearchResults" style="margin-top:12px; display:grid; gap:8px;"></div>
+    </div>
+
     <!-- Response Log -->
     <div class="card">
       <h2>Server Response Log</h2>
@@ -540,7 +558,98 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
         xhr.send(fd);
       });
 
+      const indexedBooksSummary = document.getElementById("indexedBooksSummary");
+      const indexedBooksList = document.getElementById("indexedBooksList");
+      const refreshIndexedBtn = document.getElementById("refreshIndexedBtn");
+      const reindexEpubsBtn = document.getElementById("reindexEpubsBtn");
+      const quickSearchForm = document.getElementById("quickSearchForm");
+      const quickSearchInput = document.getElementById("quickSearchInput");
+      const quickSearchResults = document.getElementById("quickSearchResults");
+
+      async function fetchIndexedBooks() {
+        indexedBooksSummary.textContent = "Loading...";
+        try {
+          const res = await fetch("/api/v1/books/indexed");
+          const books = await res.json();
+          if (!res.ok || !Array.isArray(books)) {
+            indexedBooksSummary.textContent = "Failed to load";
+            indexedBooksSummary.className = "badge err";
+            return;
+          }
+          const totalEntries = books.reduce((acc, b) => acc + (b.total_entries || 0), 0);
+          indexedBooksSummary.textContent = books.length + " book(s) • " + totalEntries + " searchable entries";
+          indexedBooksSummary.className = books.length > 0 ? "badge ok" : "badge";
+          if (books.length === 0) {
+            indexedBooksList.textContent = "Neon `narrator_refs` is empty. Upload an EPUB above or click 'Re-index Existing EPUBs'.";
+          } else {
+            indexedBooksList.innerHTML = books.map((b) => {
+              const vols = (b.volumes || []).join(", ");
+              const safeTitle = String(b.book_title || "").replace(/</g, "&lt;");
+              return "<div><strong>" + safeTitle + "</strong> — Vols: [" + vols + "] • " + b.total_entries + " entries</div>";
+            }).join("");
+          }
+        } catch (err) {
+          indexedBooksSummary.textContent = "Error";
+          indexedBooksSummary.className = "badge err";
+          indexedBooksList.textContent = String(err);
+        }
+      }
+
+      refreshIndexedBtn.addEventListener("click", fetchIndexedBooks);
+
+      reindexEpubsBtn.addEventListener("click", async () => {
+        const token = getToken();
+        if (!token) {
+          logResult("Re-index Blocked", "Sign in as Admin first to run EPUB re-indexing.");
+          return;
+        }
+        reindexEpubsBtn.disabled = true;
+        try {
+          const res = await fetch("/api/v1/admin/pdf/epub/reindex", {
+            method: "POST",
+            headers: { "Authorization": "Bearer " + token }
+          });
+          const data = await res.json();
+          logResult("EPUB Re-index Result (" + res.status + ")", data);
+          await fetchIndexedBooks();
+        } catch (err) {
+          logResult("EPUB Re-index Error", String(err));
+        } finally {
+          reindexEpubsBtn.disabled = false;
+        }
+      });
+
+      quickSearchForm.addEventListener("submit", async (e) => {
+        e.preventDefault();
+        const q = quickSearchInput.value.trim();
+        if (!q) return;
+        quickSearchResults.innerHTML = "<div class='hint'>Searching Neon PostgreSQL...</div>";
+        try {
+          const res = await fetch("/api/v1/search?q=" + encodeURIComponent(q) + "&limit=10");
+          const data = await res.json();
+          logResult("Quick Search (" + res.status + ")", data);
+          if (!res.ok || !data.citations || data.citations.length === 0) {
+            quickSearchResults.innerHTML = "<div class='hint'>0 matches for normalized query: <strong>" +
+              String(data.normalized_query || q).replace(/</g, "&lt;") + "</strong></div>";
+            return;
+          }
+          quickSearchResults.innerHTML = data.citations.map((c) => {
+            const esc = (s) => String(s || "").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+            const meta = "[" + esc(c.book_title) + " • Vol. " + esc(c.volume) + " • p. " + esc(c.page) +
+              (c.entry_no ? (" • #" + esc(c.entry_no)) : "") + "] (score: " + c.match_score + ")";
+            return "<div style='padding:10px 12px;border:1px solid var(--border);border-radius:8px;background:var(--surface-alt);'>" +
+              "<div style='font-size:0.78rem;color:var(--gold);margin-bottom:4px;'>" + meta + "</div>" +
+              "<div dir='rtl' style='font-weight:700;margin-bottom:4px;'>" + esc(c.heading_display) + "</div>" +
+              "<div dir='rtl' style='font-size:0.9rem;color:var(--muted);'>" + esc(c.body_display).slice(0, 320) + "</div>" +
+              "</div>";
+          }).join("");
+        } catch (err) {
+          quickSearchResults.innerHTML = "<div class='hint'>Search failed: " + String(err) + "</div>";
+        }
+      });
+
       updateAuthUi();
+      fetchIndexedBooks();
       if (getToken()) {
         fetchStorageStatus();
       }

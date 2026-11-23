@@ -10,6 +10,9 @@ interface RawihApiService {
   // -------------------------------------------------------------
   // Health & Connectivity Verification API
   // -------------------------------------------------------------
+  @GET("health")
+  suspend fun pingRootHealth(): Response<ApiHealthResponse>
+
   @GET("api/v1/health")
   suspend fun checkHealth(): Response<ApiHealthResponse>
 
@@ -45,6 +48,15 @@ interface RawihApiService {
   ): Response<ApiNarrator>
 
   @GET("api/v1/search")
+  suspend fun searchDeterministicCitations(
+    @Query("q") query: String,
+    @Query("book_title") bookTitle: String? = null,
+    @Query("volume") volume: String? = null,
+    @Query("limit") limit: Int = 25,
+    @Query("offset") offset: Int = 0
+  ): Response<ApiDeterministicSearchResponse>
+
+  @GET("api/v1/search")
   suspend fun searchNarrators(
     @Query("q") query: String,
     @Query("book_id") bookId: String? = null,
@@ -60,6 +72,9 @@ interface RawihApiService {
   // -------------------------------------------------------------
   // Books, Processing Status, & Multipart PDF Upload API
   // -------------------------------------------------------------
+  @GET("api/v1/books/indexed")
+  suspend fun getIndexedBooks(): Response<List<ApiIndexedBook>>
+
   @GET("api/v1/books")
   suspend fun listBooks(
     @Query("skip") skip: Int = 0,

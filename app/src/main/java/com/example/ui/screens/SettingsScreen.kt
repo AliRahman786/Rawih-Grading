@@ -21,6 +21,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
+import com.example.data.api.ApiClient
 import com.example.model.GeminiConfig
 import com.example.model.Language
 import com.example.model.ThemeMode
@@ -35,7 +36,7 @@ fun SettingsScreen(
   currentLanguage: Language,
   currentThemeMode: ThemeMode,
   geminiConfig: GeminiConfig = GeminiConfig(),
-  apiBaseUrl: String = "http://10.0.2.2:8000/",
+  apiBaseUrl: String = ApiClient.PRODUCTION_DEFAULT_BASE_URL,
   onLanguageSelected: (Language) -> Unit,
   onThemeModeSelected: (ThemeMode) -> Unit,
   onConnectGeminiKey: (String, String) -> Unit = { _, _ -> },
@@ -94,7 +95,7 @@ fun SettingsScreen(
           }
 
           Text(
-            text = "Enter your deployed Google Cloud Run HTTPS URL (e.g. https://rawihgrading-api-prod-xxxx.a.run.app) or staging endpoint. Release builds require HTTPS and reject private LAN or loopback addresses.",
+            text = "Enter your deployed Render HTTPS URL (e.g. https://rawih-grading.onrender.com/) or staging endpoint. Saved URLs persist across app restarts.",
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant
           )
@@ -102,8 +103,8 @@ fun SettingsScreen(
           OutlinedTextField(
             value = enteredBaseUrl,
             onValueChange = { enteredBaseUrl = it },
-            label = { Text("Cloud Run / API Base URL") },
-            placeholder = { Text("https://rawihgrading-api-xxxx.a.run.app/") },
+            label = { Text("Render / FastAPI Base URL") },
+            placeholder = { Text("https://rawih-grading.onrender.com/") },
             singleLine = true,
             modifier = Modifier
               .fillMaxWidth()
@@ -118,7 +119,7 @@ fun SettingsScreen(
               onClick = {
                 onUpdateApiBaseUrl(enteredBaseUrl)
                 onRefreshBackendData()
-                connectionStatusText = "Updated Base URL to: $enteredBaseUrl"
+                connectionStatusText = "Saved & synced Base URL: $enteredBaseUrl"
               },
               modifier = Modifier
                 .weight(1f)
@@ -132,9 +133,11 @@ fun SettingsScreen(
 
             OutlinedButton(
               onClick = {
-                enteredBaseUrl = "http://10.0.2.2:8000/"
-                onUpdateApiBaseUrl("http://10.0.2.2:8000/")
-                connectionStatusText = "Reset to default emulator host (10.0.2.2:8000)"
+                val defaultUrl = ApiClient.PRODUCTION_DEFAULT_BASE_URL
+                enteredBaseUrl = defaultUrl
+                onUpdateApiBaseUrl(defaultUrl)
+                onRefreshBackendData()
+                connectionStatusText = "Reset to Render production host ($defaultUrl)"
               },
               modifier = Modifier.testTag("reset_api_url_btn")
             ) {

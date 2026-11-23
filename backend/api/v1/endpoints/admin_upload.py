@@ -369,6 +369,34 @@ async def upload_and_index_epub(
 
 
 @router.post(
+    "/epub/reindex",
+    status_code=status.HTTP_200_OK,
+    summary="Re-Index Previously Uploaded EPUB Volumes into Search Engine (Admin Only)",
+    description=(
+        "Reads all previously uploaded EPUB volumes from Google Drive / storage (or existing `book_pages`) "
+        "and populates `narrator_refs` so every uploaded EPUB is immediately searchable via GET /api/v1/search."
+    ),
+)
+def reindex_existing_epubs(
+    current_admin: UserProfileResponse = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database session is unavailable.",
+        )
+    try:
+        return BookIndexingPipeline.reindex_epubs_to_narrator_refs(db=db)
+    except Exception as exc:
+        logger.error(f"Failed to re-index EPUB volumes: {exc}", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to re-index EPUB volumes: {str(exc)}",
+        )
+
+
+@router.post(
     "/library",
     response_model=BookVolumeRead,
     status_code=status.HTTP_201_CREATED,

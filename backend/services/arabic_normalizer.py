@@ -3,6 +3,46 @@ import unicodedata
 from typing import List, Optional, Set
 
 # ==============================================================================
+# SHARED DETERMINISTIC ARABIC NORMALIZER (1:1 PARITY WITH KOTLIN ArabicNormalizer.kt)
+# ==============================================================================
+# Strips Arabic diacritics/tashkeel (\u0617-\u061A, \u064B-\u0652, \u0670), tatweel (\u0640),
+# and invisible zero-width formatting marks (\u200B-\u200F, \uFEFF)
+STRICT_DIACRITICS_TATWEEL_PATTERN = re.compile(r"[\u0617-\u061A\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]")
+STRICT_WHITESPACE_PATTERN = re.compile(r"\s+")
+STRICT_ARABIC_CHAR_MAP = str.maketrans({
+    "\u0623": "\u0627",  # أ -> ا
+    "\u0625": "\u0627",  # إ -> ا
+    "\u0622": "\u0627",  # آ -> ا
+    "\u0671": "\u0627",  # ٱ -> ا
+    "\u0649": "\u064A",  # ى -> ي
+    "\u0629": "\u0647",  # ة -> ه
+    "\u06CC": "\u064A",  # ی (Persian/Urdu Yeh) -> ي
+    "\u06A9": "\u0643",  # ک (Persian/Urdu Keheh) -> ك
+})
+
+
+def normalize_arabic(text: Optional[str]) -> str:
+    """
+    Canonical deterministic Arabic normalization shared identically across:
+    - Python Backend (`backend/services/arabic_normalizer.py`)
+    - Offline ETL (`etl/ingest_to_neon.py`, `etl/debug_ingestion.py`)
+    - Android Kotlin App (`com.example.util.ArabicNormalizer`)
+
+    Rules (exact order):
+    1. Strip all Arabic diacritics / tashkeel (\\u0617-\\u061A, \\u064B-\\u0652, \\u0670),
+       tatweel (\\u0640), and zero-width markers (\\u200B-\\u200F, \\uFEFF).
+    2. Unify Alef variants (أ, إ, آ, ٱ -> ا) and Persian/Urdu keyboard variants (ی -> ي, ک -> ك).
+    3. Normalize Alef Maqsurah (ى -> ي) and Ta Marbuta (ة -> ه).
+    4. Collapse multiple whitespace characters into a single space and trim.
+    """
+    if not text:
+        return ""
+    stripped = STRICT_DIACRITICS_TATWEEL_PATTERN.sub("", text)
+    unified = stripped.translate(STRICT_ARABIC_CHAR_MAP)
+    return STRICT_WHITESPACE_PATTERN.sub(" ", unified).strip()
+
+
+# ==============================================================================
 # UNICODE REGEX DEFINITIONS FOR ARABIC SCRIPT NORMALIZATION
 # ==============================================================================
 

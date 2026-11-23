@@ -1,0 +1,26 @@
+{
+  "schema_version": "1.0",
+  "description": "Manifest mapping Google Drive PDF/EPUB File IDs to canonical classical Rijal book metadata for offline EPUB-to-Neon ingestion. Replace placeholder file IDs with your actual Google Drive File IDs before running ingest_to_neon.py.",
+  "books": [
+    {
+      "drive_file_id": "REPLACE_WITH_DRIVE_EPUB_FILE_ID_VOL_1",
+      "pdf_drive_file_id": "REPLACE_WITH_DRIVE_PDF_FILE_ID_VOL_1",
+      "epub_filename": "tarikh_al_kabir_v1.epub",
+      "book_title": "التاريخ الكبير للبخاري",
+      "author": "أبو عبد الله محمد بن إسماعيل البخاري",
+      "edition": "دائرة المعارف العثمانية - حيدر آباد",
+      "volume": "1",
+      "drive_url": "https://drive.google.com/file/d/REPLACE_WITH_DRIVE_PDF_FILE_ID_VOL_1/view"
+    },
+    {
+      "drive_file_id": "REPLACE_WITH_DRIVE_EPUB_FILE_ID_VOL_2",
+      "pdf_drive_file_id": "REPLACE_WITH_DRIVE_PDF_FILE_ID_VOL_2",
+      "epub_filename": "jarh_wa_tadil_ibn_abi_hatim_v2.epub",
+      "book_title": "الجرح والتعديل لابن أبي حاتم",
+      "author": "أبو محمد عبد الرحمن بن أبي حاتم الرازي",
+      "edition": "دار إحياء التراث العربي - بيروت",
+      "volume": "2",
+      "drive_url": "https://drive.google.com/file/d/REPLACE_WITH_DRIVE_PDF_FILE_ID_VOL_2/view"
+    }
+  ]
+}

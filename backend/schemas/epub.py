@@ -41,6 +41,8 @@ class EpubUploadResponse(BaseModel):
     author_english: str
     total_pages_indexed: int
     chapters_indexed: int
+    entries_indexed: int = 0
+    sample_headings: List[str] = []
     narrators_matched: int = 0
     statements_extracted: int = 0
     citations_recorded: int = 0

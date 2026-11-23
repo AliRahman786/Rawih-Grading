@@ -240,4 +240,34 @@ data class PdfPageViewerData(
   val pdfPageUrl: String
 )
 
+data class IndexedBookInfo(
+  val bookTitle: String,
+  val volumes: List<String> = emptyList(),
+  val totalEntries: Int = 0
+)
+
+data class CitationResult(
+  val id: Long,
+  val narratorId: Long? = null,
+  val bookTitle: String,
+  val edition: String? = null,
+  val volume: String,
+  val page: String,
+  val entryNo: String? = null,
+  val headingDisplay: String,
+  val bodyDisplay: String,
+  val driveUrl: String? = null,
+  val matchScore: Double = 0.0
+)
+
+data class CitationSearchSummary(
+  val query: String,
+  val normalizedQuery: String,
+  val totalCount: Int,
+  val executionTimeMs: Double,
+  val fromOfflineCache: Boolean,
+  val bookTitleFilter: String? = null
+)
+
+
 

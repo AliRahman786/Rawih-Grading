@@ -1,6 +1,8 @@
 package com.example.data.api
 
+import android.content.Context
 import com.example.BuildConfig
+import com.example.data.local.ServerPreferences
 import com.squareup.moshi.Moshi
 import com.squareup.moshi.kotlin.reflect.KotlinJsonAdapterFactory
 import okhttp3.Interceptor
@@ -50,9 +52,10 @@ object ApiClient {
 
   private var currentBaseUrl: String = DEFAULT_BASE_URL
   private var authToken: String? = null
+  private var serverPreferences: ServerPreferences? = null
   var onUnauthorizedCallback: (() -> Unit)? = null
 
-  private val moshi: Moshi = Moshi.Builder()
+  internal val moshi: Moshi = Moshi.Builder()
     .add(KotlinJsonAdapterFactory())
     .build()
 
@@ -85,9 +88,9 @@ object ApiClient {
 
   private val okHttpClient: OkHttpClient = OkHttpClient.Builder()
     .addInterceptor(authInterceptor)
-    .connectTimeout(30, TimeUnit.SECONDS)
-    .readTimeout(90, TimeUnit.SECONDS)
-    .writeTimeout(90, TimeUnit.SECONDS)
+    .connectTimeout(60, TimeUnit.SECONDS)
+    .readTimeout(60, TimeUnit.SECONDS)
+    .writeTimeout(60, TimeUnit.SECONDS)
     .retryOnConnectionFailure(true)
     .build()
 
@@ -166,7 +169,20 @@ object ApiClient {
     return Result.success(normalized)
   }
 
-  fun setBaseUrl(newUrl: String, enforceProductionRules: Boolean = !BuildConfig.DEBUG): Result<String> {
+  fun initialize(context: Context) {
+    val prefs = ServerPreferences(context)
+    serverPreferences = prefs
+    val saved = prefs.getSavedBaseUrl()
+    if (!saved.isNullOrBlank()) {
+      setBaseUrl(saved, enforceProductionRules = !BuildConfig.DEBUG, persist = false)
+    }
+  }
+
+  fun setBaseUrl(
+    newUrl: String,
+    enforceProductionRules: Boolean = !BuildConfig.DEBUG,
+    persist: Boolean = true
+  ): Result<String> {
     val validation = validateBaseUrl(newUrl, enforceProductionRules)
     return validation.onSuccess { validUrl ->
       if (validUrl != currentBaseUrl) {
@@ -174,10 +190,14 @@ object ApiClient {
         retrofit = buildRetrofit(currentBaseUrl)
         service = retrofit.create(RawihApiService::class.java)
       }
+      if (persist) {
+        serverPreferences?.saveBaseUrl(validUrl)
+      }
     }
   }
 
   fun resetToDefaultBaseUrl() {
+    serverPreferences?.clearSavedBaseUrl()
     currentBaseUrl = DEFAULT_BASE_URL
     retrofit = buildRetrofit(currentBaseUrl)
     service = retrofit.create(RawihApiService::class.java)
@@ -192,9 +212,9 @@ object ApiClient {
   fun getAuthToken(): String? = authToken
 
   private val pdfDownloadClient: OkHttpClient = OkHttpClient.Builder()
-    .connectTimeout(30, TimeUnit.SECONDS)
-    .readTimeout(90, TimeUnit.SECONDS)
-    .writeTimeout(90, TimeUnit.SECONDS)
+    .connectTimeout(60, TimeUnit.SECONDS)
+    .readTimeout(60, TimeUnit.SECONDS)
+    .writeTimeout(60, TimeUnit.SECONDS)
     .followRedirects(true)
     .followSslRedirects(true)
     .retryOnConnectionFailure(true)

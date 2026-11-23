@@ -31,9 +31,11 @@ from backend.schemas.epub import (
     CustomerLibraryBook,
     CustomerLibraryBookVolume,
 )
+from backend.schemas.search import IndexedBookSummary
 from backend.schemas.user import PdfPageViewerResponse, UserProfileResponse
 from backend.services.book_service import BookService
 from backend.services.citation_connection_service import CitationConnectionService
+from backend.services.search_engine import DeterministicRijalSearchEngine
 from backend.services.storage_service import StorageService
 
 router = APIRouter()
@@ -71,6 +73,21 @@ def list_books(
         if not getattr(b, "processing_status", None):
             setattr(b, "processing_status", _compute_book_processing_status(b, vols))
     return books
+
+
+@router.get(
+    "/indexed",
+    response_model=List[IndexedBookSummary],
+    summary="List Dynamically Indexed Search Engine Books",
+    description=(
+        "Returns exact book titles, sorted volume lists, and indexed entry counts directly from "
+        "Neon PostgreSQL `narrator_refs`. Never returns hardcoded or placeholder books."
+    ),
+)
+def list_indexed_books(
+    db: Session = Depends(get_db),
+) -> List[IndexedBookSummary]:
+    return DeterministicRijalSearchEngine.list_indexed_books(db=db)
 
 
 @router.get(
