@@ -48,12 +48,16 @@ class TestGeminiIntegration(unittest.TestCase):
         self.assertFalse(status.is_verified)
         self.assertNotEqual(status.masked_key, raw_key)
         self.assertEqual(status.selected_model, "gemini-3.5-flash")
-        self.assertEqual(status.supported_models, ["gemini-3.5-flash"])
+        self.assertEqual(status.supported_models, ["gemini-3.5-flash", "gemini-3.5-flash-lite"])
 
-        # Dynamic client enforces gemini-3.5-flash and returns exact endpoint
+        # Dynamic client supports both gemini-3.5-flash and gemini-3.5-flash-lite
         cfg = GeminiIntegrationService.create_dynamic_client(raw_key)
         self.assertEqual(cfg["model"], "gemini-3.5-flash")
         self.assertIn("/models/gemini-3.5-flash:generateContent", cfg["endpoint"])
+
+        cfg_lite = GeminiIntegrationService.create_dynamic_client(raw_key, "gemini-3.5-flash-lite")
+        self.assertEqual(cfg_lite["model"], "gemini-3.5-flash-lite")
+        self.assertIn("/models/gemini-3.5-flash-lite:generateContent", cfg_lite["endpoint"])
 
         # Disconnect
         status_after = GeminiIntegrationService.disconnect(self.session_id)
@@ -65,6 +69,9 @@ class TestGeminiIntegration(unittest.TestCase):
         
         status = GeminiIntegrationService.select_model("gemini-3.5-flash", session_id=self.session_id)
         self.assertEqual(status.selected_model, "gemini-3.5-flash")
+
+        status_lite = GeminiIntegrationService.select_model("gemini-3.5-flash-lite", session_id=self.session_id)
+        self.assertEqual(status_lite.selected_model, "gemini-3.5-flash-lite")
 
         # Unsupported model throws ValueError
         with self.assertRaises(ValueError):

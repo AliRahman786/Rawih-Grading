@@ -241,6 +241,8 @@ class MainActivity : ComponentActivity() {
                     indexedBooks = uiState.indexedBooks,
                     selectedBookTitleFilter = uiState.selectedBookTitleFilter,
                     citationResults = uiState.citationResults,
+                    primaryBiographies = uiState.primaryBiographies,
+                    scholarlyMentions = uiState.scholarlyMentions,
                     citationSearchSummary = uiState.citationSearchSummary,
                     isWakingServer = uiState.isWakingServer,
                     isSearchLoading = uiState.isSearchLoading,

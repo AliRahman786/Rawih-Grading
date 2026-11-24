@@ -199,12 +199,22 @@ fun SettingsScreen(
             }
 
             // Live status badge
-            val (badgeBg, badgeText, statusLabel) = when (geminiConfig.verificationStatus) {
-              "VERIFIED" -> Triple(VerifiedEmerald.copy(alpha = 0.2f), VerifiedEmerald, "Verified & Active")
-              "INVALID_KEY" -> Triple(CriticismCrimson.copy(alpha = 0.2f), CriticismCrimson, "Invalid Key")
-              "QUOTA_EXHAUSTED" -> Triple(CriticismCrimson.copy(alpha = 0.2f), CriticismCrimson, "Quota Exhausted")
-              "UNVERIFIED" -> Triple(ElegantGold.copy(alpha = 0.2f), ElegantGold, "Unverified")
-              else -> Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, "Not Configured")
+            val (badgeBg, badgeText, statusLabel) = when {
+              geminiConfig.verificationStatus == "VERIFIED" ->
+                Triple(VerifiedEmerald.copy(alpha = 0.2f), VerifiedEmerald, "Verified & Active")
+              geminiConfig.verificationStatus == "INVALID_KEY" ->
+                Triple(CriticismCrimson.copy(alpha = 0.2f), CriticismCrimson, "Invalid Key")
+              geminiConfig.verificationStatus == "QUOTA_EXHAUSTED" ||
+                geminiConfig.verificationStatus == "QUOTA_EXCEEDED" ->
+                Triple(CriticismCrimson.copy(alpha = 0.2f), CriticismCrimson, "Quota Exhausted")
+              geminiConfig.verificationStatus == "INVALID_MODEL" ->
+                Triple(CriticismCrimson.copy(alpha = 0.2f), CriticismCrimson, "Model Error")
+              geminiConfig.verificationStatus == "ERROR" ->
+                Triple(CriticismCrimson.copy(alpha = 0.2f), CriticismCrimson, "Verification Error")
+              geminiConfig.verificationStatus == "UNVERIFIED" || geminiConfig.isConnected ->
+                Triple(ElegantGold.copy(alpha = 0.2f), ElegantGold, "Connected • Unverified")
+              else ->
+                Triple(MaterialTheme.colorScheme.surfaceVariant, MaterialTheme.colorScheme.onSurfaceVariant, "Not Configured")
             }
 
             Box(
@@ -273,11 +283,20 @@ fun SettingsScreen(
               }
 
               // Verification message and usage metrics
+              val isErrorStatus = geminiConfig.verificationStatus in setOf(
+                "INVALID_KEY",
+                "QUOTA_EXHAUSTED",
+                "QUOTA_EXCEEDED",
+                "INVALID_MODEL",
+                "ERROR"
+              )
               Text(
                 text = geminiConfig.verificationMessage,
                 style = MaterialTheme.typography.bodySmall,
-                color = if (geminiConfig.verificationStatus == "INVALID_KEY" || geminiConfig.verificationStatus == "QUOTA_EXHAUSTED") {
+                color = if (isErrorStatus) {
                   CriticismCrimson
+                } else if (geminiConfig.verificationStatus == "VERIFIED") {
+                  VerifiedEmerald
                 } else {
                   MaterialTheme.colorScheme.onSurfaceVariant
                 }
@@ -381,7 +400,7 @@ fun SettingsScreen(
                   .testTag("gemini_api_key_input")
               )
 
-              // Model selection (strictly gemini-3.5-flash)
+              // Model selection (gemini-3.5-flash & gemini-3.5-flash-lite)
               Text(
                 text = "Target Model:",
                 style = MaterialTheme.typography.labelSmall,
@@ -391,7 +410,7 @@ fun SettingsScreen(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
               ) {
-                listOf("gemini-3.5-flash").forEach { model ->
+                geminiConfig.supportedModels.forEach { model ->
                   FilterChip(
                     selected = selectedModel == model,
                     onClick = { selectedModel = model },
@@ -404,7 +423,7 @@ fun SettingsScreen(
               Button(
                 onClick = {
                   if (enteredApiKey.isNotBlank()) {
-                    onConnectGeminiKey(enteredApiKey, "gemini-3.5-flash")
+                    onConnectGeminiKey(enteredApiKey, selectedModel)
                     onVerifyGeminiConnection()
                   }
                 },
@@ -417,7 +436,7 @@ fun SettingsScreen(
               ) {
                 Icon(Icons.Default.Link, contentDescription = null)
                 Spacer(modifier = Modifier.width(8.dp))
-                Text("Connect & Verify API Key (gemini-3.5-flash)")
+                Text("Connect & Verify API Key ($selectedModel)")
               }
             }
           }
@@ -439,8 +458,8 @@ fun SettingsScreen(
               )
               Text(
                 text = "• 100% Offline Translation (ML Kit): On-demand English & Urdu (اردو) translation works offline on-device without any API key. Language packs auto-download once on first request.\n" +
-                    "• Gemini BYOK (gemini-3.5-flash): Optional academic terminology & context analysis uses your own Google AI Studio API key exclusively against gemini-3.5-flash.\n" +
-                    "• Zero Hallucination Boundary: Live search never invokes LLMs. Verbatim classical Arabic citations are always displayed primary.\n" +
+                    "• Gemini BYOK (gemini-3.5-flash & gemini-3.5-flash-lite): Optional academic terminology & context analysis uses your own Google AI Studio API key.\n" +
+                    "• Zero Hallucination Boundary: Live search & Jarh wa Ta'dil grading extraction never invoke LLMs. Verbatim classical Arabic citations are always displayed primary.\n" +
                     "• Key Privacy: Keys are never shared, bundled, or written to logs.",
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant

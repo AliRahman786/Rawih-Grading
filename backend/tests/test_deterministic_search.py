@@ -548,3 +548,164 @@ def test_search_endpoint_returns_clear_structured_errors_on_failure(client, monk
     assert "ValueError" in body_500["error"]["message"]
     assert "simulated SQL schema mismatch" in body_500["error"]["message"]
     assert "ref:" in body_500["error"]["message"]
+
+
+def test_strict_exact_narrator_search_never_leaks_unrelated_first_names(db_session, client):
+    """
+    Searching for `عمر بن الخطاب` or `عمر ابن الخطاب` MUST return ONLY exact matches
+    for Umar ibn al-Khattab — NEVER unrelated narrators sharing only the first name `عمر`
+    such as `عمر بن عبد العزيز` or `عمر بن شبة` — and must cleanly split results into
+    `primary_biographies` vs `scholarly_mentions`.
+    """
+    assert normalize_arabic("عمر ابن الخطاب") == "عمر بن الخطاب"
+    assert normalize_arabic("عُمَرُ بْنُ الْخَطَّابِ") == "عمر بن الخطاب"
+
+    refs = [
+        NarratorRef(
+            book_title="تهذيب الكمال",
+            volume="21",
+            page="316",
+            entry_no="4270",
+            heading_display="4270 - عُمَرُ بْنُ الْخَطَّابِ الْقُرَشِيُّ أَمِيرُ الْمُؤْمِنِينَ",
+            heading_norm=normalize_arabic("4270 - عُمَرُ بْنُ الْخَطَّابِ الْقُرَشِيُّ أَمِيرُ الْمُؤْمِنِينَ"),
+            body_display="الْخَلِيفَةُ الرَّاشِدُ، صَحَابِيٌّ جَلِيلٌ إِمَامٌ عَدْلٌ ثِقَةٌ حُجَّةٌ.",
+            body_norm=normalize_arabic("الْخَلِيفَةُ الرَّاشِدُ، صَحَابِيٌّ جَلِيلٌ إِمَامٌ عَدْلٌ ثِقَةٌ حُجَّةٌ."),
+        ),
+        NarratorRef(
+            book_title="التاريخ الكبير",
+            volume="6",
+            page="140",
+            entry_no="1940",
+            heading_display="1940 - سَالِمُ بْنُ عَبْدِ اللَّهِ بْنِ عُمَرَ",
+            heading_norm=normalize_arabic("1940 - سَالِمُ بْنُ عَبْدِ اللَّهِ بْنِ عُمَرَ"),
+            body_display="سَمِعَ أَبَاهُ، وَذُكِرَ عَنْ عُمَرَ بْنِ الْخَطَّابِ، وَهُوَ ثِقَةٌ ثَبْتٌ.",
+            body_norm=normalize_arabic("سَمِعَ أَبَاهُ، وَذُكِرَ عَنْ عُمَرَ بْنِ الْخَطَّابِ، وَهُوَ ثِقَةٌ ثَبْتٌ."),
+        ),
+        NarratorRef(
+            book_title="التاريخ الكبير",
+            volume="6",
+            page="145",
+            entry_no="1950",
+            heading_display="1950 - عُمَرُ بْنُ عَبْدِ الْعَزِيزِ بْنِ مَرْوَانَ",
+            heading_norm=normalize_arabic("1950 - عُمَرُ بْنُ عَبْدِ الْعَزِيزِ بْنِ مَرْوَانَ"),
+            body_display="أَمِيرُ الْمُؤْمِنِينَ ثِقَةٌ عَدْلٌ.",
+            body_norm=normalize_arabic("أَمِيرُ الْمُؤْمِنِينَ ثِقَةٌ عَدْلٌ."),
+        ),
+        NarratorRef(
+            book_title="ميزان الاعتدال",
+            volume="3",
+            page="200",
+            entry_no="6112",
+            heading_display="6112 - عُمَرُ بْنُ شَبَّةَ النُّمَيْرِيُّ",
+            heading_norm=normalize_arabic("6112 - عُمَرُ بْنُ شَبَّةَ النُّمَيْرِيُّ"),
+            body_display="صَدُوقٌ صَاحِبُ أَخْبَارٍ.",
+            body_norm=normalize_arabic("صَدُوقٌ صَاحِبُ أَخْبَارٍ."),
+        ),
+    ]
+    db_session.add_all(refs)
+    db_session.commit()
+
+    # Search with "بن" and "ابن" must yield identical strict matches
+    r_bin = client.get("/api/v1/search", params={"q": "عمر بن الخطاب"})
+    r_ibn = client.get("/api/v1/search", params={"q": "عمر ابن الخطاب"})
+    assert r_bin.status_code == 200
+    assert r_ibn.status_code == 200
+
+    d_bin = r_bin.json()
+    d_ibn = r_ibn.json()
+    assert d_bin["total_count"] == 2
+    assert d_ibn["total_count"] == 2
+    assert d_bin["primary_count"] == 1
+    assert d_bin["mentions_count"] == 1
+
+    # Unrelated Umars MUST NOT appear anywhere in results
+    all_entries = {c["entry_no"] for c in d_bin["citations"]}
+    assert "4270" in all_entries
+    assert "1940" in all_entries
+    assert "1950" not in all_entries
+    assert "6112" not in all_entries
+
+    assert len(d_bin["primary_biographies"]) == 1
+    assert d_bin["primary_biographies"][0]["entry_no"] == "4270"
+    assert d_bin["primary_biographies"][0]["match_scope"] == "primary_biography"
+
+    assert len(d_bin["scholarly_mentions"]) == 1
+    assert d_bin["scholarly_mentions"][0]["entry_no"] == "1940"
+    assert d_bin["scholarly_mentions"][0]["match_scope"] == "scholarly_mention"
+
+
+def test_verbatim_grading_extractor_is_negation_aware_and_zero_hallucination():
+    """
+    Verifies deterministic Jarh wa Ta'dil keyword extraction:
+    - Negated Jarh (`ليس بمتروك`, `لا بأس به`, `ليس بضعيف`) -> tadil (never emits `متروك`/`ضعيف`)
+    - Negated Ta'dil (`ليس بثقة`, `غير ثقة`) -> jarh (never emits `ثقة`)
+    - Exact character offsets match `body[start_index:end_index] == keyword_verbatim`
+    - Plain biographical text without grading terms yields an empty list `[]`.
+    """
+    from backend.services.grading_extractor import extract_verbatim_gradings
+
+    negated_tadil_text = "قال أبو حاتم: هو لَيْسَ بِمَتْرُوكٍ، وَلا بَأْسَ بِهِ، وَلَيْسَ بِضَعِيفٍ."
+    g1 = extract_verbatim_gradings(negated_tadil_text)
+    terms1 = [(item["canonical_term"], item["category"]) for item in g1]
+    assert ("ليس بمتروك", "tadil") in terms1
+    assert ("لا بأس به", "tadil") in terms1
+    assert ("ليس بضعيف", "tadil") in terms1
+    assert all(item["canonical_term"] not in {"متروك", "ضعيف"} for item in g1)
+    for item in g1:
+        assert negated_tadil_text[item["start_index"]:item["end_index"]] == item["keyword_verbatim"]
+
+    negated_jarh_text = "قال يحيى بن معين: فُلَانٌ لَيْسَ بِثِقَةٍ، وَقَالَ النَّسَائِيُّ: غَيْرُ ثِقَةٍ."
+    g2 = extract_verbatim_gradings(negated_jarh_text)
+    terms2 = [(item["canonical_term"], item["category"]) for item in g2]
+    assert ("ليس بثقة", "jarh") in terms2
+    assert ("غير ثقة", "jarh") in terms2
+    assert all(item["canonical_term"] != "ثقة" for item in g2)
+    for item in g2:
+        assert negated_jarh_text[item["start_index"]:item["end_index"]] == item["keyword_verbatim"]
+
+    plain_bio = "سكن الكوفة وروى عن أبيه وتوفي سنة مائتين وعشرين."
+    assert extract_verbatim_gradings(plain_bio) == []
+
+
+def test_shamela_html_heading_separation_extracts_title_tags():
+    """
+    Verifies Shamela HTML biography headings (`<h2>`, `<span class="title">`) are separated
+    from body paragraphs cleanly without losing verbatim Arabic text.
+    """
+    container_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>'
+        '</container>'
+    )
+    content_opf = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<package xmlns="http://www.idpf.org/opf" version="2.0">'
+        '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+        '<spine><itemref idref="c1"/></spine>'
+        '</package>'
+    )
+    xhtml = (
+        '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+        '<h2>عمر بن الخطاب العدوي</h2>'
+        '<p>روى عنه ابنه عبد الله، وهو إمام عدل.</p>'
+        '<p><span class="title">سفيان بن سعيد الثوري</span></p>'
+        '<p>قال ابن مهدي: ثقة ثبت حجة.</p>'
+        '</body></html>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+        zf.writestr("META-INF/container.xml", container_xml)
+        zf.writestr("OEBPS/content.opf", content_opf)
+        zf.writestr("OEBPS/ch1.xhtml", xhtml.encode("utf-8"))
+
+    report = EpubService.validate_and_extract_epub(buf.getvalue())
+    entries, rejected = EpubService.extract_narrator_entries(
+        report=report, book_title="تهذيب التهذيب", volume="1"
+    )
+    assert rejected == 0
+    headings = [e.heading_display for e in entries]
+    assert any("عمر بن الخطاب" in h for h in headings)
+    assert any("سفيان بن سعيد الثوري" in h for h in headings)
+

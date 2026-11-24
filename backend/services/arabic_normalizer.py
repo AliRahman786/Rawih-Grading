@@ -5,10 +5,11 @@ from typing import List, Optional, Set
 # ==============================================================================
 # SHARED DETERMINISTIC ARABIC NORMALIZER (1:1 PARITY WITH KOTLIN ArabicNormalizer.kt)
 # ==============================================================================
-# Strips Arabic diacritics/tashkeel (\u0617-\u061A, \u064B-\u0652, \u0670), tatweel (\u0640),
+# Strips Arabic diacritics/tashkeel (\u0617-\u061A, \u064B-\u065F, \u0670), tatweel (\u0640),
 # and invisible zero-width formatting marks (\u200B-\u200F, \uFEFF)
-STRICT_DIACRITICS_TATWEEL_PATTERN = re.compile(r"[\u0617-\u061A\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]")
+STRICT_DIACRITICS_TATWEEL_PATTERN = re.compile(r"[\u0617-\u061A\u064B-\u065F\u0670\u0640\u200B-\u200F\uFEFF]")
 STRICT_WHITESPACE_PATTERN = re.compile(r"\s+")
+STRICT_IBN_TOKEN_PATTERN = re.compile(r"(^|[\s\-\(\[\{،؛:\.])ابن(?=[\s\-\)\]\}\.,؛:،]|$)")
 STRICT_ARABIC_CHAR_MAP = str.maketrans({
     "\u0623": "\u0627",  # أ -> ا
     "\u0625": "\u0627",  # إ -> ا
@@ -20,26 +21,80 @@ STRICT_ARABIC_CHAR_MAP = str.maketrans({
     "\u06A9": "\u0643",  # ک (Persian/Urdu Keheh) -> ك
 })
 
+_ARABIC_BOUNDARY_NON_LETTER = "[^ء-ي]"
+
 
 def normalize_arabic(text: Optional[str]) -> str:
     """
     Canonical deterministic Arabic normalization shared identically across:
-    - Python Backend (`backend/services/arabic_normalizer.py`)
+    - Python Backend (`backend/services/arabic_normalizer.py`, `backend/utils/arabic_normalizer.py`)
     - Offline ETL (`etl/ingest_to_neon.py`, `etl/debug_ingestion.py`)
     - Android Kotlin App (`com.example.util.ArabicNormalizer`)
 
     Rules (exact order):
-    1. Strip all Arabic diacritics / tashkeel (\\u0617-\\u061A, \\u064B-\\u0652, \\u0670),
+    1. Strip all Arabic diacritics / tashkeel (\\u0617-\\u061A, \\u064B-\\u065F, \\u0670),
        tatweel (\\u0640), and zero-width markers (\\u200B-\\u200F, \\uFEFF).
     2. Unify Alef variants (أ, إ, آ, ٱ -> ا) and Persian/Urdu keyboard variants (ی -> ي, ک -> ك).
     3. Normalize Alef Maqsurah (ى -> ي) and Ta Marbuta (ة -> ه).
-    4. Collapse multiple whitespace characters into a single space and trim.
+    4. Normalize standalone `ابن` -> `بن` so `عمر ابن الخطاب` and `عمر بن الخطاب` match identically.
+    5. Collapse multiple whitespace characters into a single space and trim.
     """
     if not text:
         return ""
     stripped = STRICT_DIACRITICS_TATWEEL_PATTERN.sub("", text)
     unified = stripped.translate(STRICT_ARABIC_CHAR_MAP)
-    return STRICT_WHITESPACE_PATTERN.sub(" ", unified).strip()
+    collapsed = STRICT_WHITESPACE_PATTERN.sub(" ", unified).strip()
+    ibn_unified = STRICT_IBN_TOKEN_PATTERN.sub(r"\1بن", collapsed)
+    return STRICT_WHITESPACE_PATTERN.sub(" ", ibn_unified).strip()
+
+
+def _escape_posix_regex(token: str) -> str:
+    """Escapes regex metacharacters for both PostgreSQL POSIX (~) and Python re."""
+    return re.sub(r"([\\.^$*+?{}\[\]|()])", r"\\\1", token)
+
+
+def build_exact_narrator_regex(normalized_query: str) -> str:
+    """
+    Builds a strict exact-phrase word-boundary regex compatible with BOTH
+    PostgreSQL POSIX regex (`~`) and Python `re.search()`:
+      - Enforces non-Arabic-letter boundaries on both sides: `(^|[^ء-ي]) ... ([^ء-ي]|$)`
+      - Matches both `بن` and `ابن` (`(ا)?بن`) so pre-indexed Neon rows containing `ابن`
+        and newly indexed rows containing `بن` match identically without loose partial hits.
+      - Never allows single-word partial matching (e.g. `عمر بن الخطاب` NEVER matches `عمر بن عبد العزيز`).
+    """
+    q = normalize_arabic(normalized_query)
+    if not q:
+        return ""
+    tokens = [t for t in q.split(" ") if t]
+    if not tokens:
+        return ""
+    token_patterns: List[str] = []
+    for tok in tokens:
+        if tok in ("بن", "ابن"):
+            token_patterns.append("(ا)?بن")
+        else:
+            token_patterns.append(_escape_posix_regex(tok))
+    phrase_pattern = " +".join(token_patterns)
+    return f"(^|{_ARABIC_BOUNDARY_NON_LETTER}){phrase_pattern}({_ARABIC_BOUNDARY_NON_LETTER}|$)"
+
+
+def build_word_boundary_token_regex(token: str) -> str:
+    """
+    Builds an exact word-boundary regex for a single normalized Arabic token.
+    Allows optional leading `ال` on long nisbah tokens when `ال` was stripped.
+    """
+    clean = normalize_arabic(token)
+    if not clean:
+        return ""
+    if clean in ("بن", "ابن"):
+        body = "(ا)?بن"
+    elif clean in ("ابو", "ابي", "ابا"):
+        body = "اب[ويا]"
+    elif clean.startswith("ال") and len(clean) >= 5:
+        body = f"(ال)?{_escape_posix_regex(clean[2:])}"
+    else:
+        body = _escape_posix_regex(clean)
+    return f"(^|{_ARABIC_BOUNDARY_NON_LETTER}){body}({_ARABIC_BOUNDARY_NON_LETTER}|$)"
 
 
 # ==============================================================================

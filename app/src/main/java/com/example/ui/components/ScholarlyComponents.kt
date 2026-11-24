@@ -234,13 +234,23 @@ fun EvaluationItemCard(
         }
       }
 
-      // Classical Arabic Verbatim Text (Distinctly styled original quote)
-      Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+      // Classical Arabic Verbatim Text (Distinctly styled original quote with inline verbatim grading highlights)
+      val statementGradings = remember(evaluation.statementArabic) {
+        extractVerbatimGradingsLocal(evaluation.statementArabic)
+      }
+      val highlightedStatement = remember(evaluation.statementArabic, statementGradings) {
+        buildHighlightedArabicText(evaluation.statementArabic, statementGradings)
+      }
+      Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Text(
           text = if (language == Language.ARABIC) "النص العربي الأصلي المسند:" else "Original Classical Arabic Quotation:",
           style = MaterialTheme.typography.labelSmall,
           fontWeight = FontWeight.Bold,
           color = ElegantGold
+        )
+        ExtractedGradingChipRow(
+          gradings = statementGradings,
+          language = language
         )
         Box(
           modifier = Modifier
@@ -252,7 +262,7 @@ fun EvaluationItemCard(
         ) {
           CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Text(
-              text = evaluation.statementArabic,
+              text = highlightedStatement,
               style = MaterialTheme.typography.bodyLarge.copy(
                 fontFamily = FontFamily.Serif,
                 lineHeight = 28.sp

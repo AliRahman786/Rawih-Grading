@@ -479,6 +479,15 @@ data class ApiIndexedBook(
 )
 
 @JsonClass(generateAdapter = true)
+data class ApiExtractedGrading(
+  @param:Json(name = "keyword_verbatim") val keywordVerbatim: String,
+  @param:Json(name = "canonical_term") val canonicalTerm: String,
+  @param:Json(name = "category") val category: String,
+  @param:Json(name = "start_index") val startIndex: Int,
+  @param:Json(name = "end_index") val endIndex: Int
+)
+
+@JsonClass(generateAdapter = true)
 data class ApiCitationSearchItem(
   @param:Json(name = "id") val id: Long,
   @param:Json(name = "narrator_id") val narratorId: Long? = null,
@@ -486,11 +495,16 @@ data class ApiCitationSearchItem(
   @param:Json(name = "edition") val edition: String? = null,
   @param:Json(name = "volume") val volume: String,
   @param:Json(name = "page") val page: String,
+  @param:Json(name = "page_number") val pageNumber: String? = null,
   @param:Json(name = "entry_no") val entryNo: String? = null,
+  @param:Json(name = "entry_number") val entryNumber: String? = null,
   @param:Json(name = "heading_display") val headingDisplay: String,
+  @param:Json(name = "header_display") val headerDisplay: String? = null,
   @param:Json(name = "body_display") val bodyDisplay: String,
   @param:Json(name = "drive_url") val driveUrl: String? = null,
-  @param:Json(name = "match_score") val matchScore: Double = 0.0
+  @param:Json(name = "match_score") val matchScore: Double = 0.0,
+  @param:Json(name = "match_scope") val matchScope: String = "primary_biography",
+  @param:Json(name = "extracted_gradings") val extractedGradings: List<ApiExtractedGrading> = emptyList()
 )
 
 @JsonClass(generateAdapter = true)
@@ -500,9 +514,12 @@ data class ApiDeterministicSearchResponse(
   @param:Json(name = "book_title") val bookTitle: String? = null,
   @param:Json(name = "volume") val volume: String? = null,
   @param:Json(name = "total_count") val totalCount: Int = 0,
+  @param:Json(name = "primary_count") val primaryCount: Int = 0,
+  @param:Json(name = "mentions_count") val mentionsCount: Int = 0,
   @param:Json(name = "execution_time_ms") val executionTimeMs: Double = 0.0,
   @param:Json(name = "limit") val limit: Int = 25,
   @param:Json(name = "offset") val offset: Int = 0,
+  @param:Json(name = "primary_biographies") val primaryBiographies: List<ApiCitationSearchItem> = emptyList(),
+  @param:Json(name = "scholarly_mentions") val scholarlyMentions: List<ApiCitationSearchItem> = emptyList(),
   @param:Json(name = "citations") val citations: List<ApiCitationSearchItem> = emptyList()
 )
-

@@ -38,14 +38,15 @@ class GeminiService(
 
   companion object {
     const val DEFAULT_MODEL: String = "gemini-3.5-flash"
-    val SUPPORTED_MODELS: List<String> = listOf(DEFAULT_MODEL)
+    const val FLASH_LITE_MODEL: String = "gemini-3.5-flash-lite"
+    val SUPPORTED_MODELS: List<String> = listOf(DEFAULT_MODEL, FLASH_LITE_MODEL)
 
     private const val GEMINI_API_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/models"
     private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
 
     const val AI_BOUNDARY_DISCLAIMER: String =
       "Critical Research Rule: AI-generated explanation based solely on retrieved source passage. " +
-        "Gemini ($DEFAULT_MODEL) cannot invent narrator gradings or citations."
+        "Gemini ($DEFAULT_MODEL / $FLASH_LITE_MODEL) cannot invent narrator gradings or citations."
 
     private const val SCHOLARLY_SYSTEM_INSTRUCTION: String =
       "You are an academic research assistant for Ilm al-Rijal (Hadith narrator biography & Jarh wa Ta'dil). " +
@@ -62,13 +63,13 @@ class GeminiService(
       .build()
 
     /**
-     * Enforces exclusive use of `gemini-3.5-flash`. Throws [IllegalArgumentException] for unsupported models.
+     * Enforces supported Gemini 3.5 models (`gemini-3.5-flash`, `gemini-3.5-flash-lite`).
      */
     fun resolveModel(requestedModel: String?): String {
       val clean = requestedModel?.trim().orEmpty()
       if (clean.isEmpty()) return DEFAULT_MODEL
       require(clean in SUPPORTED_MODELS) {
-        "Unsupported Gemini model '$clean'. RawihGrading exclusively targets: ${SUPPORTED_MODELS.joinToString(", ")}"
+        "Unsupported Gemini model '$clean'. RawihGrading supports: ${SUPPORTED_MODELS.joinToString(", ")}"
       }
       return clean
     }
@@ -97,7 +98,8 @@ class GeminiService(
   }
 
   /**
-   * Verifies that the user-supplied BYOK API key can authenticate against `gemini-3.5-flash`.
+   * Verifies that the user-supplied BYOK API key can authenticate against `gemini-3.5-flash`
+   * or `gemini-3.5-flash-lite` without running out of thinking tokens.
    */
   suspend fun verifyConnection(
     apiKey: String,
@@ -122,9 +124,11 @@ class GeminiService(
 
     val result = executePrompt(
       apiKey = cleanKey,
-      prompt = "Reply with OK only.",
+      prompt = "Reply with OK.",
       modelName = resolvedModel,
-      maxOutputTokens = 16
+      maxOutputTokens = 256,
+      includeSystemInstruction = false,
+      allowEmptyOkOnHttp200 = true
     )
 
     result.fold(
@@ -154,7 +158,7 @@ class GeminiService(
   }
 
   /**
-   * Translates a verbatim Arabic scholarly statement using the user's BYOK key and `gemini-3.5-flash`.
+   * Translates a verbatim Arabic scholarly statement using the user's BYOK key.
    */
   suspend fun translatePassage(
     apiKey: String,
@@ -190,7 +194,7 @@ class GeminiService(
   }
 
   /**
-   * Explains a classical Jarh wa Ta'dil technical term using `gemini-3.5-flash`.
+   * Explains a classical Jarh wa Ta'dil technical term using the active Gemini 3.5 model.
    */
   suspend fun explainTerminology(
     apiKey: String,
@@ -291,7 +295,9 @@ class GeminiService(
     apiKey: String,
     prompt: String,
     modelName: String = DEFAULT_MODEL,
-    maxOutputTokens: Int = 1024
+    maxOutputTokens: Int = 2048,
+    includeSystemInstruction: Boolean = true,
+    allowEmptyOkOnHttp200: Boolean = false
   ): Result<String> = withContext(Dispatchers.IO) {
     val cleanKey = apiKey.trim()
     if (cleanKey.isBlank()) {
@@ -305,13 +311,15 @@ class GeminiService(
     }
 
     val requestPayload = JSONObject().apply {
-      put(
-        "systemInstruction",
-        JSONObject().put(
-          "parts",
-          JSONArray().put(JSONObject().put("text", SCHOLARLY_SYSTEM_INSTRUCTION))
+      if (includeSystemInstruction) {
+        put(
+          "systemInstruction",
+          JSONObject().put(
+            "parts",
+            JSONArray().put(JSONObject().put("text", SCHOLARLY_SYSTEM_INSTRUCTION))
+          )
         )
-      )
+      }
       put(
         "contents",
         JSONArray().put(
@@ -348,12 +356,22 @@ class GeminiService(
         }
 
         val generatedText = extractGeneratedText(rawBody)
-        if (generatedText.isNullOrBlank()) {
-          return@withContext Result.failure(
-            IllegalStateException("Gemini ($resolvedModel) returned an empty response.")
-          )
+        if (!generatedText.isNullOrBlank()) {
+          return@withContext Result.success(generatedText.trim())
         }
-        Result.success(generatedText.trim())
+
+        // Thinking models (gemini-3.5-flash / gemini-3.5-flash-lite) may consume all tokens in
+        // internal reasoning on short verification pings yet still return HTTP 200 with valid
+        // candidates/usageMetadata confirming authentication succeeded.
+        if (allowEmptyOkOnHttp200 && hasValidGeminiEnvelope(rawBody)) {
+          return@withContext Result.success("OK")
+        }
+
+        val finishReason = extractFinishReason(rawBody)
+        val detail = if (!finishReason.isNullOrBlank()) " (finishReason=$finishReason)" else ""
+        Result.failure(
+          IllegalStateException("Gemini ($resolvedModel) returned an empty response$detail.")
+        )
       }
     } catch (e: Exception) {
       Result.failure(
@@ -365,18 +383,50 @@ class GeminiService(
     }
   }
 
+  private fun hasValidGeminiEnvelope(rawJson: String): Boolean {
+    return runCatching {
+      val root = JSONObject(rawJson)
+      val hasCandidates = (root.optJSONArray("candidates")?.length() ?: 0) > 0
+      val hasUsage = root.optJSONObject("usageMetadata") != null
+      hasCandidates || hasUsage
+    }.getOrDefault(false)
+  }
+
+  private fun extractFinishReason(rawJson: String): String? {
+    return runCatching {
+      val root = JSONObject(rawJson)
+      val candidates = root.optJSONArray("candidates") ?: return null
+      if (candidates.length() == 0) return null
+      candidates.getJSONObject(0).optString("finishReason", "").takeIf { it.isNotBlank() }
+    }.getOrNull()
+  }
+
   private fun extractGeneratedText(rawJson: String): String? {
     return runCatching {
       val root = JSONObject(rawJson)
       val candidates = root.optJSONArray("candidates") ?: return null
       if (candidates.length() == 0) return null
-      val content = candidates.getJSONObject(0).optJSONObject("content") ?: return null
-      val parts = content.optJSONArray("parts") ?: return null
-      buildString {
+      val visibleBuffer = StringBuilder()
+      val fallbackBuffer = StringBuilder()
+      for (cIdx in 0 until candidates.length()) {
+        val content = candidates.getJSONObject(cIdx).optJSONObject("content") ?: continue
+        val parts = content.optJSONArray("parts") ?: continue
         for (i in 0 until parts.length()) {
-          val text = parts.getJSONObject(i).optString("text", "")
-          if (text.isNotEmpty()) append(text)
+          val part = parts.getJSONObject(i)
+          val text = part.optString("text", "")
+          if (text.isEmpty()) continue
+          if (part.optBoolean("thought", false)) {
+            fallbackBuffer.append(text)
+          } else {
+            visibleBuffer.append(text)
+          }
         }
+        if (visibleBuffer.isNotEmpty()) break
+      }
+      when {
+        visibleBuffer.isNotEmpty() -> visibleBuffer.toString()
+        fallbackBuffer.isNotEmpty() -> fallbackBuffer.toString()
+        else -> null
       }
     }.getOrNull()
   }

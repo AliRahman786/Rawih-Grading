@@ -5,10 +5,22 @@ from backend.schemas._compat import BaseModel, Field
 from backend.schemas.narrator import NarratorRead
 
 
+class ExtractedGradingItem(BaseModel):
+    """
+    Deterministic, verbatim Jarh wa Ta'dil grading keyword extracted directly from
+    the original EPUB Arabic paragraph with exact character offsets for inline highlighting.
+    """
+    keyword_verbatim: str
+    canonical_term: str
+    category: str = Field(..., description="tadil, jarh, or neutral")
+    start_index: int = Field(..., ge=0)
+    end_index: int = Field(..., ge=0)
+
+
 class CitationSearchItem(BaseModel):
     """
     Verbatim citation row returned from Neon PostgreSQL `narrator_refs` by the
-    deterministic weighted pg_trgm search engine.
+    strict deterministic exact-narrator search engine.
     """
     id: int
     narrator_id: Optional[int] = None
@@ -16,11 +28,19 @@ class CitationSearchItem(BaseModel):
     edition: Optional[str] = None
     volume: str
     page: str
+    page_number: Optional[str] = None
     entry_no: Optional[str] = None
+    entry_number: Optional[str] = None
     heading_display: str
+    header_display: Optional[str] = None
     body_display: str
     drive_url: Optional[str] = None
     match_score: float = Field(..., ge=0.0)
+    match_scope: str = Field(
+        default="primary_biography",
+        description="primary_biography (matched in narrator heading) or scholarly_mention (matched in body only)",
+    )
+    extracted_gradings: List[ExtractedGradingItem] = []
 
 
 class IndexedBookSummary(BaseModel):
@@ -35,15 +55,21 @@ class IndexedBookSummary(BaseModel):
 class DeterministicSearchResponse(BaseModel):
     """
     Deterministic, zero-hallucination search response returned by `GET /api/v1/search`.
+    Splits results cleanly into Primary Biographies (`primary_biographies`) and
+    Scholarly Mentions (`scholarly_mentions`) while preserving `citations` for compatibility.
     """
     query: str
     normalized_query: str
     book_title: Optional[str] = None
     volume: Optional[str] = None
     total_count: int = 0
+    primary_count: int = 0
+    mentions_count: int = 0
     execution_time_ms: float = 0.0
     limit: int = 25
     offset: int = 0
+    primary_biographies: List[CitationSearchItem] = []
+    scholarly_mentions: List[CitationSearchItem] = []
     citations: List[CitationSearchItem] = []
 
 

@@ -13,8 +13,9 @@ package com.example.util
  */
 object ArabicNormalizer {
 
-  private val DIACRITICS_AND_TATWEEL = Regex("[\u0617-\u061A\u064B-\u0652\u0670\u0640\u200B-\u200F\uFEFF]")
+  private val DIACRITICS_AND_TATWEEL = Regex("[\u0617-\u061A\u064B-\u065F\u0670\u0640\u200B-\u200F\uFEFF]")
   private val WHITESPACE = Regex("\\s+")
+  private val STANDALONE_IBN = Regex("(^|[\\s\\-\\(\\[\\{،؛:\\.])ابن(?=[\\s\\-\\)\\]\\}\\.,؛:،]|$)")
 
   fun normalize(input: String?): String {
     if (input.isNullOrEmpty()) return ""
@@ -35,6 +36,8 @@ object ArabicNormalizer {
         else -> sb.append(ch)
       }
     }
-    return WHITESPACE.replace(sb.toString(), " ").trim()
+    val collapsed = WHITESPACE.replace(sb.toString(), " ").trim()
+    val ibnNormalized = STANDALONE_IBN.replace(collapsed, "$1بن")
+    return WHITESPACE.replace(ibnNormalized, " ").trim()
   }
 }

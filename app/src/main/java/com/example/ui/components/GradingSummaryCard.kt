@@ -30,12 +30,16 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.Evaluation
 import com.example.model.EvaluationType
+import com.example.model.ExtractedGrading
 import com.example.model.Language
 import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
@@ -56,60 +60,270 @@ data class VerbatimGradingBadge(
   val severity: GradingBadgeSeverity
 )
 
-/**
- * Deterministically inspects verbatim Arabic text extracted from classical Rijal sources
- * and surfaces ONLY explicitly attested classical Jarh wa Ta'dil terms.
- * Never fabricates or infers an unstated grade.
- */
-fun detectVerbatimGradingBadges(verbatimArabicText: String): List<VerbatimGradingBadge> {
-  if (verbatimArabicText.isBlank()) return emptyList()
-  val norm = ArabicNormalizer.normalize(verbatimArabicText)
-  if (norm.isBlank()) return emptyList()
+private const val OPTIONAL_TASHKEEL = "[\\u0617-\\u061A\\u064B-\\u065F\\u0670\\u0640]*"
+private const val ARABIC_LEFT_BOUNDARY = "(?<![\\u0621-\\u064A\\u0671\\u064B-\\u065F\\u0670\\u06CC\\u06A9])"
+private const val ARABIC_RIGHT_BOUNDARY = "(?![\\u0621-\\u064A\\u0671\\u064B-\\u065F\\u0670\\u06CC\\u06A9])"
 
-  val lexicon = listOf(
-    Triple("ثقه ثبت", "Thiqah Thabt", GradingBadgeSeverity.HIGH_TRUST) to "ثقة ثبت",
-    Triple("ثقه حافظ", "Thiqah Hafiz", GradingBadgeSeverity.HIGH_TRUST) to "ثقة حافظ",
-    Triple("ثقه مامون", "Thiqah Ma'mun", GradingBadgeSeverity.HIGH_TRUST) to "ثقة مأمون",
-    Triple("ثقه حجه", "Thiqah Hujjah", GradingBadgeSeverity.HIGH_TRUST) to "ثقة حجة",
-    Triple("ثقه", "Thiqah", GradingBadgeSeverity.HIGH_TRUST) to "ثقة",
-    Triple("ثبت", "Thabt", GradingBadgeSeverity.HIGH_TRUST) to "ثبت",
-    Triple("حجه", "Hujjah", GradingBadgeSeverity.HIGH_TRUST) to "حجة",
-    Triple("صدوق", "Saduq", GradingBadgeSeverity.MODERATE_TRUST) to "صدوق",
-    Triple("لا باس به", "La Ba'sa Bihi", GradingBadgeSeverity.MODERATE_TRUST) to "لا بأس به",
-    Triple("صالح الحديث", "Salih al-Hadith", GradingBadgeSeverity.MODERATE_TRUST) to "صالح الحديث",
-    Triple("مقبول", "Maqbul", GradingBadgeSeverity.MODERATE_TRUST) to "مقبول",
-    Triple("ضعيف", "Da'if", GradingBadgeSeverity.WEAK_OR_CRITICIZED) to "ضعيف",
-    Triple("متروك", "Matruk", GradingBadgeSeverity.WEAK_OR_CRITICIZED) to "متروك",
-    Triple("كذاب", "Kadhdhab", GradingBadgeSeverity.WEAK_OR_CRITICIZED) to "كذاب",
-    Triple("منكر الحديث", "Munkar al-Hadith", GradingBadgeSeverity.WEAK_OR_CRITICIZED) to "منكر الحديث",
-    Triple("ليس بشيء", "Laysa bi-Shay'", GradingBadgeSeverity.WEAK_OR_CRITICIZED) to "ليس بشيء",
-    Triple("مجهول", "Majhul", GradingBadgeSeverity.NEUTRAL) to "مجهول",
-    Triple("لين الحديث", "Layyin al-Hadith", GradingBadgeSeverity.NEUTRAL) to "لين الحديث"
-  )
+private val VERBATIM_CHAR_CLASSES = mapOf(
+  'ا' to "[اأإآٱ]",
+  'أ' to "[اأإآٱ]",
+  'إ' to "[اأإآٱ]",
+  'آ' to "[اأإآٱ]",
+  'ٱ' to "[اأإآٱ]",
+  'ة' to "[ةه]",
+  'ه' to "[هة]",
+  'ي' to "[يىی]",
+  'ى' to "[يىی]",
+  'ئ' to "[ئءي]",
+  'ك' to "[كک]"
+)
 
-  val detected = mutableListOf<VerbatimGradingBadge>()
-  val seenLabels = mutableSetOf<String>()
+private data class CompiledGradingPattern(
+  val canonicalTerm: String,
+  val category: String,
+  val englishLabel: String,
+  val regex: Regex
+)
 
-  for ((entry, displayArabic) in lexicon) {
-    val (normPattern, englishLabel, severity) = entry
-    if (norm.contains(normPattern)) {
-      // Avoid duplicating plain "Thiqah" if a stronger compound like "Thiqah Thabt" already matched
-      if (englishLabel == "Thiqah" && seenLabels.any { it.startsWith("Thiqah ") }) continue
-      if (englishLabel == "Thabt" && seenLabels.contains("Thiqah Thabt")) continue
-      if (englishLabel == "Hujjah" && seenLabels.contains("Thiqah Hujjah")) continue
-      if (seenLabels.add(englishLabel)) {
-        detected.add(
-          VerbatimGradingBadge(
-            termArabic = displayArabic,
-            labelEnglish = englishLabel,
-            labelRomanUrdu = englishLabel,
-            severity = severity
-          )
-        )
+private val RAW_GRADING_LEXICON = listOf(
+  // Ta'dil (including negated Jarh -> Ta'dil)
+  Triple("ثقة ثبت حجة", "tadil", "Thiqah Thabt Hujjah"),
+  Triple("ثقة ثبت", "tadil", "Thiqah Thabt"),
+  Triple("ثقة حافظ", "tadil", "Thiqah Hafiz"),
+  Triple("ثقة مأمون", "tadil", "Thiqah Ma'mun"),
+  Triple("ثقة حجة", "tadil", "Thiqah Hujjah"),
+  Triple("ليس بمتروك", "tadil", "Laysa bi-Matruk"),
+  Triple("ليس بضعيف", "tadil", "Laysa bi-Da'if"),
+  Triple("ليس به بأس", "tadil", "Laysa Bihi Ba's"),
+  Triple("لا بأس به", "tadil", "La Ba'sa Bihi"),
+  Triple("صالح الحديث", "tadil", "Salih al-Hadith"),
+  Triple("ثقة", "tadil", "Thiqah"),
+  Triple("صدوق", "tadil", "Saduq"),
+  Triple("عدل", "tadil", "Adl"),
+  Triple("حجة", "tadil", "Hujjah"),
+  Triple("إمام", "tadil", "Imam"),
+  // Jarh (including negated Ta'dil -> Jarh)
+  Triple("روى الموضوعات", "jarh", "Rawa al-Mawdu'at"),
+  Triple("متروك الحديث", "jarh", "Matruk al-Hadith"),
+  Triple("يضع الحديث", "jarh", "Yada' al-Hadith"),
+  Triple("ضعيف الحديث", "jarh", "Da'if al-Hadith"),
+  Triple("منكر الحديث", "jarh", "Munkar al-Hadith"),
+  Triple("واهي الحديث", "jarh", "Wahi al-Hadith"),
+  Triple("لين الحديث", "jarh", "Layyin al-Hadith"),
+  Triple("مجهول العين", "jarh", "Majhul al-Ayn"),
+  Triple("مجهول الحال", "jarh", "Majhul al-Hal"),
+  Triple("ليس بثقة", "jarh", "Laysa bi-Thiqah"),
+  Triple("غير ثقة", "jarh", "Ghayr Thiqah"),
+  Triple("ضعيف جدا", "jarh", "Da'if Jiddan"),
+  Triple("سيئ الحفظ", "jarh", "Sayyi' al-Hifz"),
+  Triple("متروك", "jarh", "Matruk"),
+  Triple("موضوع", "jarh", "Mawdu'"),
+  Triple("كذاب", "jarh", "Kadhdhab"),
+  Triple("وضاع", "jarh", "Wadda'"),
+  Triple("ضعيف", "jarh", "Da'if"),
+  Triple("مجهول", "jarh", "Majhul"),
+  Triple("مدلس", "jarh", "Mudallis"),
+  Triple("مختلط", "jarh", "Mukhtalit"),
+  Triple("ساقط", "jarh", "Saqit")
+)
+
+private val ENGLISH_LABEL_BY_CANONICAL: Map<String, String> =
+  RAW_GRADING_LEXICON.associate { it.first to it.third }
+
+private fun compileVerbatimPhraseRegex(phrase: String): Regex {
+  val tokens = phrase.trim().split(Regex("\\s+")).filter { it.isNotEmpty() }
+  val tokenPatterns = tokens.map { tok ->
+    buildString {
+      for (ch in tok) {
+        if (ch in '\u064B'..'\u065F' || ch == '\u0670' || ch == '\u0640') continue
+        val pat = VERBATIM_CHAR_CLASSES[ch] ?: Regex.escape(ch.toString())
+        append(pat)
+        append(OPTIONAL_TASHKEEL)
       }
     }
   }
-  return detected
+  val body = tokenPatterns.joinToString("\\s+")
+  val proclitic = "(?:[وف]$OPTIONAL_TASHKEEL)?"
+  return Regex("$ARABIC_LEFT_BOUNDARY$proclitic($body)$ARABIC_RIGHT_BOUNDARY")
+}
+
+private val COMPILED_GRADING_PATTERNS: List<CompiledGradingPattern> by lazy {
+  RAW_GRADING_LEXICON
+    .sortedWith(
+      compareByDescending<Triple<String, String, String>> { it.first.replace(" ", "").length }
+        .thenByDescending { it.first.split(" ").size }
+        .thenBy { it.first }
+    )
+    .map { (term, category, englishLabel) ->
+      CompiledGradingPattern(
+        canonicalTerm = term,
+        category = category,
+        englishLabel = englishLabel,
+        regex = compileVerbatimPhraseRegex(term)
+      )
+    }
+}
+
+/**
+ * 100% deterministic, zero-hallucination, negation-aware verbatim Jarh wa Ta'dil extractor
+ * matching backend/services/grading_extractor.py.
+ * Never strips negations (`ليس بمتروك` -> tadil, `ليس بثقة` -> jarh) and never emits
+ * overlapping sub-matches inside an already-claimed span.
+ */
+fun extractVerbatimGradingsLocal(verbatimArabic: String): List<ExtractedGrading> {
+  if (verbatimArabic.isBlank()) return emptyList()
+  val claimed = mutableListOf<IntRange>()
+  val results = mutableListOf<ExtractedGrading>()
+
+  for (pattern in COMPILED_GRADING_PATTERNS) {
+    for (match in pattern.regex.findAll(verbatimArabic)) {
+      val spanRange = match.groups[1]?.range ?: match.range
+      val start = spanRange.first
+      val end = spanRange.last + 1
+      if (start >= end) continue
+      val overlaps = claimed.any { start < it.last + 1 && end > it.first }
+      if (overlaps) continue
+      claimed.add(start until end)
+      results.add(
+        ExtractedGrading(
+          keywordVerbatim = verbatimArabic.substring(start, end),
+          canonicalTerm = pattern.canonicalTerm,
+          category = pattern.category,
+          startIndex = start,
+          endIndex = end
+        )
+      )
+    }
+  }
+  return results.sortedWith(compareBy<ExtractedGrading> { it.startIndex }.thenBy { it.endIndex })
+}
+
+/**
+ * Builds an AnnotatedString highlighting ONLY exact verbatim grading keyword spans
+ * inside `verbatimArabic` (green for Ta'dil, crimson for Jarh, gold for Neutral).
+ */
+fun buildHighlightedArabicText(
+  verbatimArabic: String,
+  gradings: List<ExtractedGrading>
+): AnnotatedString {
+  if (verbatimArabic.isEmpty() || gradings.isEmpty()) {
+    return AnnotatedString(verbatimArabic)
+  }
+  val textLen = verbatimArabic.length
+  return buildAnnotatedString {
+    append(verbatimArabic)
+    for (g in gradings) {
+      val start = g.startIndex.coerceIn(0, textLen)
+      val end = g.endIndex.coerceIn(start, textLen)
+      if (start >= end) continue
+      val accent = when (g.category.lowercase()) {
+        "tadil" -> VerifiedEmerald
+        "jarh" -> CriticismCrimson
+        else -> ElegantGold
+      }
+      addStyle(
+        style = SpanStyle(
+          background = accent.copy(alpha = 0.22f),
+          color = accent,
+          fontWeight = FontWeight.ExtraBold
+        ),
+        start = start,
+        end = end
+      )
+    }
+  }
+}
+
+/**
+ * Compact FlowRow of verbatim extracted Jarh wa Ta'dil chips.
+ * Renders NOTHING when `gradings` is empty (Zero-Hallucination rule).
+ */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun ExtractedGradingChipRow(
+  gradings: List<ExtractedGrading>,
+  language: Language,
+  modifier: Modifier = Modifier
+) {
+  if (gradings.isEmpty()) return
+  val uniqueGradings = gradings.distinctBy { "${it.category}:${it.canonicalTerm}" }
+
+  FlowRow(
+    modifier = modifier
+      .fillMaxWidth()
+      .testTag("extracted_grading_chips_row"),
+    horizontalArrangement = Arrangement.spacedBy(6.dp),
+    verticalArrangement = Arrangement.spacedBy(6.dp)
+  ) {
+    uniqueGradings.forEach { g ->
+      val (color, icon, categoryTag) = when (g.category.lowercase()) {
+        "tadil" -> Triple(VerifiedEmerald, Icons.Default.Verified, if (language == Language.ARABIC) "تعديل" else "Ta'dil")
+        "jarh" -> Triple(CriticismCrimson, Icons.Default.ReportProblem, if (language == Language.ARABIC) "جرح" else "Jarh")
+        else -> Triple(ElegantGold, Icons.Default.Gavel, if (language == Language.ARABIC) "بيان" else "Note")
+      }
+      val englishName = ENGLISH_LABEL_BY_CANONICAL[g.canonicalTerm]
+      val labelText = when (language) {
+        Language.ARABIC -> "${g.keywordVerbatim} • $categoryTag"
+        else -> if (englishName != null) "${g.keywordVerbatim} ($englishName)" else "${g.keywordVerbatim} • $categoryTag"
+      }
+
+      Surface(
+        modifier = Modifier.testTag("grading_chip_${g.category}_${g.canonicalTerm}"),
+        shape = RoundedCornerShape(8.dp),
+        color = color.copy(alpha = 0.14f),
+        border = BorderStroke(1.dp, color.copy(alpha = 0.45f))
+      ) {
+        Row(
+          modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+          Icon(
+            imageVector = icon,
+            contentDescription = "$categoryTag: ${g.canonicalTerm}",
+            tint = color,
+            modifier = Modifier.size(14.dp)
+          )
+          Text(
+            text = labelText,
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = color
+          )
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Deterministically inspects verbatim Arabic text extracted from classical Rijal sources
+ * and surfaces ONLY explicitly attested, negation-aware classical Jarh wa Ta'dil terms.
+ * Never fabricates or infers an unstated grade.
+ */
+fun detectVerbatimGradingBadges(verbatimArabicText: String): List<VerbatimGradingBadge> {
+  val extracted = extractVerbatimGradingsLocal(verbatimArabicText)
+  if (extracted.isEmpty()) return emptyList()
+  return extracted
+    .distinctBy { it.canonicalTerm }
+    .map { g ->
+      val english = ENGLISH_LABEL_BY_CANONICAL[g.canonicalTerm] ?: g.canonicalTerm
+      val severity = when (g.category.lowercase()) {
+        "jarh" -> GradingBadgeSeverity.WEAK_OR_CRITICIZED
+        "tadil" -> if (g.canonicalTerm in setOf("صدوق", "لا بأس به", "ليس به بأس", "ليس بمتروك", "ليس بضعيف", "صالح الحديث")) {
+          GradingBadgeSeverity.MODERATE_TRUST
+        } else {
+          GradingBadgeSeverity.HIGH_TRUST
+        }
+        else -> GradingBadgeSeverity.NEUTRAL
+      }
+      VerbatimGradingBadge(
+        termArabic = g.keywordVerbatim,
+        labelEnglish = english,
+        labelRomanUrdu = english,
+        severity = severity
+      )
+    }
 }
 
 private fun resolveSeverityFromGrade(gradeEnglish: String, gradeArabic: String): GradingBadgeSeverity {

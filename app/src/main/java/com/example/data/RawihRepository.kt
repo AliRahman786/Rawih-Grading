@@ -113,6 +113,12 @@ object RawihRepository {
   private val _citationResults = MutableStateFlow<List<CitationResult>>(emptyList())
   val citationResults: StateFlow<List<CitationResult>> = _citationResults.asStateFlow()
 
+  private val _primaryBiographies = MutableStateFlow<List<CitationResult>>(emptyList())
+  val primaryBiographies: StateFlow<List<CitationResult>> = _primaryBiographies.asStateFlow()
+
+  private val _scholarlyMentions = MutableStateFlow<List<CitationResult>>(emptyList())
+  val scholarlyMentions: StateFlow<List<CitationResult>> = _scholarlyMentions.asStateFlow()
+
   private val _citationSearchSummary = MutableStateFlow<CitationSearchSummary?>(null)
   val citationSearchSummary: StateFlow<CitationSearchSummary?> = _citationSearchSummary.asStateFlow()
 
@@ -286,6 +292,8 @@ object RawihRepository {
     _digitalLibraryVolumes.value = flattenDigitalLibraryVolumes(customerLibrary)
     _indexedBooks.value = indexedBooks
     _citationResults.value = emptyList()
+    _primaryBiographies.value = emptyList()
+    _scholarlyMentions.value = emptyList()
     _citationSearchSummary.value = null
     _isWakingServer.value = false
     _isSearchLoading.value = false
@@ -535,6 +543,8 @@ object RawihRepository {
     val normalizedQuery = ArabicNormalizer.normalize(cleanQuery)
     if (normalizedQuery.isEmpty()) {
       _citationResults.value = emptyList()
+      _primaryBiographies.value = emptyList()
+      _scholarlyMentions.value = emptyList()
       _citationSearchSummary.value = null
       return@withContext Result.success(emptyList())
     }
@@ -550,11 +560,35 @@ object RawihRepository {
         if (parsed != null) {
           val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
           val mapped = parsed.citations.map { mapApiCitationItem(it) }
+          val mappedPrimary = if (parsed.primaryBiographies.isNotEmpty() || parsed.scholarlyMentions.isNotEmpty()) {
+            parsed.primaryBiographies.map { mapApiCitationItem(it) }
+          } else {
+            mapped.filter { it.matchScope == "primary_biography" }
+          }
+          val mappedMentions = if (parsed.primaryBiographies.isNotEmpty() || parsed.scholarlyMentions.isNotEmpty()) {
+            parsed.scholarlyMentions.map { mapApiCitationItem(it) }
+          } else {
+            mapped.filter { it.matchScope != "primary_biography" }
+          }
+          val primaryCount = if (parsed.primaryCount > 0 || parsed.mentionsCount > 0) {
+            parsed.primaryCount
+          } else {
+            mappedPrimary.size
+          }
+          val mentionsCount = if (parsed.primaryCount > 0 || parsed.mentionsCount > 0) {
+            parsed.mentionsCount
+          } else {
+            mappedMentions.size
+          }
           _citationResults.value = mapped
+          _primaryBiographies.value = mappedPrimary
+          _scholarlyMentions.value = mappedMentions
           _citationSearchSummary.value = CitationSearchSummary(
             query = cleanQuery,
             normalizedQuery = normalizedQuery,
             totalCount = parsed.totalCount,
+            primaryCount = primaryCount,
+            mentionsCount = mentionsCount,
             executionTimeMs = elapsedMs,
             fromOfflineCache = true,
             bookTitleFilter = bookTitleFilter
@@ -586,11 +620,35 @@ object RawihRepository {
           if (response.isSuccessful && response.body() != null) {
             val body = response.body()!!
             val mapped = body.citations.map { mapApiCitationItem(it) }
+            val mappedPrimary = if (body.primaryBiographies.isNotEmpty() || body.scholarlyMentions.isNotEmpty()) {
+              body.primaryBiographies.map { mapApiCitationItem(it) }
+            } else {
+              mapped.filter { it.matchScope == "primary_biography" }
+            }
+            val mappedMentions = if (body.primaryBiographies.isNotEmpty() || body.scholarlyMentions.isNotEmpty()) {
+              body.scholarlyMentions.map { mapApiCitationItem(it) }
+            } else {
+              mapped.filter { it.matchScope != "primary_biography" }
+            }
+            val primaryCount = if (body.primaryCount > 0 || body.mentionsCount > 0) {
+              body.primaryCount
+            } else {
+              mappedPrimary.size
+            }
+            val mentionsCount = if (body.primaryCount > 0 || body.mentionsCount > 0) {
+              body.mentionsCount
+            } else {
+              mappedMentions.size
+            }
             _citationResults.value = mapped
+            _primaryBiographies.value = mappedPrimary
+            _scholarlyMentions.value = mappedMentions
             _citationSearchSummary.value = CitationSearchSummary(
               query = body.query.ifBlank { cleanQuery },
               normalizedQuery = body.normalizedQuery.ifBlank { normalizedQuery },
               totalCount = body.totalCount,
+              primaryCount = primaryCount,
+              mentionsCount = mentionsCount,
               executionTimeMs = body.executionTimeMs,
               fromOfflineCache = false,
               bookTitleFilter = bookTitleFilter
@@ -637,12 +695,22 @@ object RawihRepository {
     bookTitle = item.bookTitle,
     edition = item.edition,
     volume = item.volume,
-    page = item.page,
-    entryNo = item.entryNo,
-    headingDisplay = item.headingDisplay,
+    page = item.page.ifBlank { item.pageNumber.orEmpty() },
+    entryNo = item.entryNo ?: item.entryNumber,
+    headingDisplay = item.headingDisplay.ifBlank { item.headerDisplay.orEmpty() },
     bodyDisplay = item.bodyDisplay,
     driveUrl = item.driveUrl,
-    matchScore = item.matchScore
+    matchScore = item.matchScore,
+    matchScope = item.matchScope,
+    extractedGradings = item.extractedGradings.map { g ->
+      ExtractedGrading(
+        keywordVerbatim = g.keywordVerbatim,
+        canonicalTerm = g.canonicalTerm,
+        category = g.category,
+        startIndex = g.startIndex,
+        endIndex = g.endIndex
+      )
+    }
   )
 
   fun logout() {
@@ -1387,7 +1455,7 @@ object RawihRepository {
   }
 
   // -------------------------------------------------------------
-  // Gemini BYOK Network Operations (Strictly gemini-3.5-flash)
+  // Gemini BYOK Network Operations (gemini-3.5-flash & gemini-3.5-flash-lite)
   // -------------------------------------------------------------
   suspend fun connectGeminiApi(
     apiKey: String,
@@ -1404,12 +1472,14 @@ object RawihRepository {
       )
       if (response.isSuccessful && response.body() != null) {
         val status = response.body()!!
+        val activeModel = status.selectedModel.takeIf { it in GeminiService.SUPPORTED_MODELS }
+          ?: resolvedModel
         _geminiConfig.update {
           it.copy(
             maskedKey = status.maskedKey ?: it.maskedKey,
             isConnected = status.isConnected,
             isVerified = status.isVerified,
-            selectedModel = GeminiService.DEFAULT_MODEL,
+            selectedModel = activeModel,
             supportedModels = GeminiService.SUPPORTED_MODELS,
             totalRequests = status.totalRequests,
             estimatedTokens = status.totalTokens
@@ -1444,23 +1514,37 @@ object RawihRepository {
     val current = _geminiConfig.value
     if (!current.isConnected || current.apiKey.isBlank()) return@withContext
     _geminiConfig.update { it.copy(isVerifying = true) }
-    val targetModel = GeminiService.DEFAULT_MODEL
+    val targetModel = runCatching { GeminiService.resolveModel(current.selectedModel) }
+      .getOrDefault(GeminiService.DEFAULT_MODEL)
     try {
+      // Sync selected model (e.g. gemini-3.5-flash or gemini-3.5-flash-lite) to backend session before verifying
+      runCatching {
+        ApiClient.service.connectGeminiKey(
+          GeminiConnectDto(apiKey = current.apiKey, modelName = targetModel)
+        )
+      }
       val response = ApiClient.service.verifyGeminiKey()
       if (response.isSuccessful && response.body() != null) {
         val v = response.body()!!
-        _geminiConfig.update {
-          it.copy(
-            isVerifying = false,
-            isVerified = v.success,
-            selectedModel = targetModel,
-            supportedModels = GeminiService.SUPPORTED_MODELS,
-            verificationStatus = v.status,
-            verificationMessage = v.message,
-            totalRequests = it.totalRequests + 1
+        val needsDirectFallback = !v.success && (
+          v.message.contains("empty response", ignoreCase = true) ||
+            v.status.equals("INVALID_MODEL", ignoreCase = true) ||
+            v.status.equals("ERROR", ignoreCase = true)
           )
+        if (!needsDirectFallback) {
+          _geminiConfig.update {
+            it.copy(
+              isVerifying = false,
+              isVerified = v.success,
+              selectedModel = targetModel,
+              supportedModels = GeminiService.SUPPORTED_MODELS,
+              verificationStatus = v.status,
+              verificationMessage = v.message,
+              totalRequests = it.totalRequests + 1
+            )
+          }
+          return@withContext
         }
-        return@withContext
       }
     } catch (_: Exception) {
       // Fallback to direct BYOK GeminiService verification below
@@ -1562,12 +1646,14 @@ object RawihRepository {
     }
 
     val byokKey = _geminiConfig.value.apiKey
+    val activeModel = runCatching { GeminiService.resolveModel(_geminiConfig.value.selectedModel) }
+      .getOrDefault(GeminiService.DEFAULT_MODEL)
     if (byokKey.isNotBlank()) {
       val direct = geminiService.translatePassage(
         apiKey = byokKey,
         evaluation = evaluation,
         targetLanguage = "english",
-        modelName = GeminiService.DEFAULT_MODEL
+        modelName = activeModel
       )
       if (direct.isSuccess) recordAiRequest(45)
       return@withContext direct
@@ -1604,12 +1690,14 @@ object RawihRepository {
     }
 
     val byokKey = _geminiConfig.value.apiKey
+    val activeModel = runCatching { GeminiService.resolveModel(_geminiConfig.value.selectedModel) }
+      .getOrDefault(GeminiService.DEFAULT_MODEL)
     if (byokKey.isNotBlank()) {
       val direct = geminiService.translatePassage(
         apiKey = byokKey,
         evaluation = evaluation,
         targetLanguage = "roman_urdu",
-        modelName = GeminiService.DEFAULT_MODEL
+        modelName = activeModel
       )
       if (direct.isSuccess) recordAiRequest(45)
       return@withContext direct
@@ -1655,18 +1743,20 @@ object RawihRepository {
     }
 
     val byokKey = _geminiConfig.value.apiKey
+    val activeModel = runCatching { GeminiService.resolveModel(_geminiConfig.value.selectedModel) }
+      .getOrDefault(GeminiService.DEFAULT_MODEL)
     if (byokKey.isNotBlank()) {
       val direct = geminiService.explainTerminology(
         apiKey = byokKey,
         termArabic = termArabic,
         termEnglish = termEnglish,
-        modelName = GeminiService.DEFAULT_MODEL
+        modelName = activeModel
       )
       if (direct.isSuccess) recordAiRequest(60)
       return@withContext direct
     }
 
-    Result.failure(Exception("Connect a Gemini API key in Settings to run terminology analysis on ${GeminiService.DEFAULT_MODEL}."))
+    Result.failure(Exception("Connect a Gemini API key in Settings to run terminology analysis on $activeModel."))
   }
 
   suspend fun explainPassageApi(evaluation: Evaluation): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
@@ -1708,17 +1798,19 @@ object RawihRepository {
     }
 
     val byokKey = _geminiConfig.value.apiKey
+    val activeModel = runCatching { GeminiService.resolveModel(_geminiConfig.value.selectedModel) }
+      .getOrDefault(GeminiService.DEFAULT_MODEL)
     if (byokKey.isNotBlank()) {
       val direct = geminiService.explainPassage(
         apiKey = byokKey,
         evaluation = evaluation,
-        modelName = GeminiService.DEFAULT_MODEL
+        modelName = activeModel
       )
       if (direct.isSuccess) recordAiRequest(80)
       return@withContext direct
     }
 
-    Result.failure(Exception("Connect a Gemini API key in Settings to run passage analysis on ${GeminiService.DEFAULT_MODEL}."))
+    Result.failure(Exception("Connect a Gemini API key in Settings to run passage analysis on $activeModel."))
   }
 
   suspend fun structureEvidenceApi(narrator: Narrator): Result<AiFeatureResult> = withContext(Dispatchers.IO) {
@@ -1764,17 +1856,19 @@ object RawihRepository {
     }
 
     val byokKey = _geminiConfig.value.apiKey
+    val activeModel = runCatching { GeminiService.resolveModel(_geminiConfig.value.selectedModel) }
+      .getOrDefault(GeminiService.DEFAULT_MODEL)
     if (byokKey.isNotBlank()) {
       val direct = geminiService.structureEvidence(
         apiKey = byokKey,
         narrator = narrator,
-        modelName = GeminiService.DEFAULT_MODEL
+        modelName = activeModel
       )
       if (direct.isSuccess) recordAiRequest(120)
       return@withContext direct
     }
 
-    Result.failure(Exception("Connect a Gemini API key in Settings to run evidence synthesis on ${GeminiService.DEFAULT_MODEL}."))
+    Result.failure(Exception("Connect a Gemini API key in Settings to run evidence synthesis on $activeModel."))
   }
 
   fun recordAiRequest(tokens: Int) {

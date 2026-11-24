@@ -25,6 +25,7 @@ logger = logging.getLogger("rawihgrading.gemini")
 
 SUPPORTED_MODELS = [
     "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
 ]
 
 DEFAULT_MODEL = "gemini-3.5-flash"
@@ -292,15 +293,16 @@ class GeminiIntegrationService:
             return res
 
         # Production REST call to Gemini — API key passed dynamically in x-goog-api-key header, NEVER in URL
-        client_cfg = cls.create_dynamic_client(decrypted_key, DEFAULT_MODEL)
+        target_model = sess.selected_model if sess.selected_model in SUPPORTED_MODELS else DEFAULT_MODEL
+        client_cfg = cls.create_dynamic_client(decrypted_key, target_model)
         sess.selected_model = client_cfg["model"]
         endpoint = client_cfg["endpoint"]
         payload = {
             "contents": [{
-                "parts": [{"text": "Ping: Verify RawihGrading backend connectivity. Respond with 'OK'."}]
+                "parts": [{"text": "Reply with OK."}]
             }],
             "generationConfig": {
-                "maxOutputTokens": 10,
+                "maxOutputTokens": 256,
                 "temperature": 0.0
             }
         }
@@ -407,7 +409,8 @@ class GeminiIntegrationService:
             sess.estimated_completion_tokens += len(res_text.split()) * 2
             return res_text
 
-        client_cfg = cls.create_dynamic_client(decrypted_key, DEFAULT_MODEL)
+        target_model = sess.selected_model if sess.selected_model in SUPPORTED_MODELS else DEFAULT_MODEL
+        client_cfg = cls.create_dynamic_client(decrypted_key, target_model)
         sess.selected_model = client_cfg["model"]
         endpoint = client_cfg["endpoint"]
         payload = {
@@ -420,7 +423,7 @@ class GeminiIntegrationService:
             ],
             "generationConfig": {
                 "temperature": 0.2,
-                "maxOutputTokens": 1500
+                "maxOutputTokens": 2048
             }
         }
 
@@ -440,7 +443,9 @@ class GeminiIntegrationService:
                 candidates = data.get("candidates", [])
                 if candidates:
                     parts = candidates[0].get("content", {}).get("parts", [])
-                    text = "".join(p.get("text", "") for p in parts)
+                    # Exclude internal thinking parts when assembling visible response text
+                    visible_parts = [p.get("text", "") for p in parts if not p.get("thought", False)]
+                    text = "".join(visible_parts) or "".join(p.get("text", "") for p in parts)
                 sess.successful_requests += 1
                 sess.estimated_completion_tokens += len(text.split()) * 2
                 return text.strip()

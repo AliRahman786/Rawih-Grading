@@ -212,7 +212,7 @@ data class GeminiConfig(
   val isConnected: Boolean = false,
   val isVerified: Boolean = false,
   val selectedModel: String = "gemini-3.5-flash",
-  val supportedModels: List<String> = listOf("gemini-3.5-flash"),
+  val supportedModels: List<String> = listOf("gemini-3.5-flash", "gemini-3.5-flash-lite"),
   val verificationStatus: String = "NOT_CONFIGURED",
   val verificationMessage: String = "No API key configured. Bring your own key from Google AI Studio.",
   val totalRequests: Int = 0,
@@ -246,6 +246,14 @@ data class IndexedBookInfo(
   val totalEntries: Int = 0
 )
 
+data class ExtractedGrading(
+  val keywordVerbatim: String,
+  val canonicalTerm: String,
+  val category: String, // "tadil", "jarh", "neutral"
+  val startIndex: Int,
+  val endIndex: Int
+)
+
 data class CitationResult(
   val id: Long,
   val narratorId: Long? = null,
@@ -257,17 +265,18 @@ data class CitationResult(
   val headingDisplay: String,
   val bodyDisplay: String,
   val driveUrl: String? = null,
-  val matchScore: Double = 0.0
+  val matchScore: Double = 0.0,
+  val matchScope: String = "primary_biography",
+  val extractedGradings: List<ExtractedGrading> = emptyList()
 )
 
 data class CitationSearchSummary(
   val query: String,
   val normalizedQuery: String,
   val totalCount: Int,
+  val primaryCount: Int = 0,
+  val mentionsCount: Int = 0,
   val executionTimeMs: Double,
   val fromOfflineCache: Boolean,
   val bookTitleFilter: String? = null
 )
-
-
-

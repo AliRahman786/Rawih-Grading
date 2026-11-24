@@ -47,10 +47,20 @@ PAGE_ATTR_REGEX = re.compile(
     re.IGNORECASE
 )
 
-# Chapter heading tags: <h1>...</h1> through <h6>...</h6>, <title>...</title>
+# Chapter / biography heading tags: <h1>..<h3>, <span/p/div class="title">, <title>
 HEADING_REGEX = re.compile(
     r"<h[1-6][^>]*>(.*?)</h[1-6]>|<title[^>]*>(.*?)</title>",
     re.IGNORECASE | re.DOTALL
+)
+
+# Shamela / classical EPUB biography title elements: <h1>..<h3> or class containing title/head/tarjama
+SHAMELA_TITLE_ELEMENT_REGEX = re.compile(
+    r"<(?P<tag>h[1-3]|span|p|div)\b(?P<attrs>[^>]*)>(?P<inner>.*?)</(?P=tag)>",
+    re.IGNORECASE | re.DOTALL,
+)
+TITLE_CLASS_ATTR_REGEX = re.compile(
+    r"""class\s*=\s*["'][^"']*(?:title|heading|tarjama|narrator-head)[^"']*["']""",
+    re.IGNORECASE,
 )
 
 # Block-level element splitter for detecting headings inside a chapter
@@ -140,6 +150,7 @@ class EpubPageData:
     text_arabic: str
     character_count: int
     searchable_text: str = ""
+    detected_html_headings: List[str] = field(default_factory=list)
 
 
 @dataclass
@@ -154,6 +165,22 @@ class EpubNarratorEntry:
     body_norm: str
     ref_hash: str
     source_chapter: str = ""
+
+    @property
+    def header_display(self) -> str:
+        return self.heading_display
+
+    @property
+    def header_norm(self) -> str:
+        return self.heading_norm
+
+    @property
+    def page_number(self) -> str:
+        return self.page
+
+    @property
+    def entry_number(self) -> Optional[str]:
+        return self.entry_no
 
 
 @dataclass
@@ -295,7 +322,8 @@ class EpubService:
                 total_arabic_chars += ar_chars
                 total_chars += len(clean_text)
 
-                norm_text = ArabicTextNormalizer.normalize_arabic(clean_text)
+                norm_text = normalize_arabic(clean_text)
+                html_headings = cls._extract_html_biography_headings(seg_html)
 
                 page_data = EpubPageData(
                     page_index=page_seq,
@@ -304,6 +332,7 @@ class EpubService:
                     text_arabic=clean_text,
                     character_count=len(clean_text),
                     searchable_text=norm_text,
+                    detected_html_headings=html_headings,
                 )
                 extracted_pages.append(page_data)
                 page_seq += 1
@@ -436,6 +465,41 @@ class EpubService:
                 if cleaned and len(cleaned) < 200:
                     return cleaned
         return None
+
+    @classmethod
+    def _extract_html_biography_headings(cls, html_segment: str) -> List[str]:
+        """
+        Detects Shamela/classical EPUB biography headings wrapped in <h1>..<h3> or
+        <span/p/div class="...title..."> tags (including nested `<p><span class="title">`)
+        without altering verbatim Arabic text.
+        """
+        if not html_segment:
+            return []
+        headings: List[str] = []
+        seen = set()
+
+        def _collect(raw_inner: str) -> None:
+            cleaned = collapse_whitespace(
+                INVISIBLE_CHARS_REGEX.sub("", html.unescape(HTML_TAG_REGEX.sub(" ", raw_inner)))
+            )
+            if cleaned and len(cleaned) <= 220 and re.search(r"[\u0600-\u06FF]", cleaned):
+                if cleaned not in seen:
+                    seen.add(cleaned)
+                    headings.append(cleaned)
+
+        # 1. Explicit HTML heading tags <h1>..<h3>
+        for match in re.finditer(r"<(h[1-3])\b[^>]*>(.*?)</\1>", html_segment, flags=re.IGNORECASE | re.DOTALL):
+            _collect(match.group(2) or "")
+
+        # 2. Shamela title-classed elements (matches <span class="title"> even when nested inside <p>/<div>)
+        for match in re.finditer(
+            r"<(span|p|div)\b[^>]*\bclass\s*=\s*[\"'][^\"']*\b(?:title|head|heading|tarjama|narrator-title)\b[^\"']*[\"'][^>]*>(.*?)</\1>",
+            html_segment,
+            flags=re.IGNORECASE | re.DOTALL,
+        ):
+            _collect(match.group(2) or "")
+
+        return headings
 
     @classmethod
     def _segment_html_by_pagebreaks(
@@ -606,8 +670,9 @@ class EpubService:
             if not lines:
                 continue
 
-            # Detect numbered biographical entries inside the page
-            entry_starts: List[Tuple[int, str, str]] = []
+            # Detect numbered biographical entries AND explicit Shamela HTML title headings
+            html_heading_set = {collapse_whitespace(h) for h in (page_data.detected_html_headings or []) if h}
+            entry_starts: List[Tuple[int, Optional[str], str]] = []
             for idx, line in enumerate(lines):
                 m = NUMBERED_ENTRY_HEADING_REGEX.match(line)
                 if m and len(line) <= 220:
@@ -618,9 +683,13 @@ class EpubService:
                         entry_starts.append(
                             (idx, str(entry_num_int) if entry_num_int is not None else m.group(1), line)
                         )
+                        continue
+                collapsed_line = collapse_whitespace(line)
+                if collapsed_line in html_heading_set and len(collapsed_line) <= 220:
+                    entry_starts.append((idx, None, line))
 
             if entry_starts:
-                # Preserve any preface lines before the first numbered entry on the page
+                # Preserve any preface lines before the first detected entry on the page
                 first_idx = entry_starts[0][0]
                 if first_idx > 0:
                     preface_lines = lines[:first_idx]
@@ -641,7 +710,9 @@ class EpubService:
                 for pos, (start_line_idx, parsed_entry_no, raw_heading_line) in enumerate(entry_starts):
                     end_line_idx = entry_starts[pos + 1][0] if (pos + 1) < len(entry_starts) else len(lines)
                     block_lines = lines[start_line_idx:end_line_idx]
-                    block_body = "\n".join(block_lines)
+                    # Separate body lines cleanly from header when body paragraphs follow the heading
+                    body_only_lines = block_lines[1:] if len(block_lines) > 1 else block_lines
+                    block_body = "\n".join(body_only_lines)
                     _emit(
                         page_str=page_str,
                         entry_no=parsed_entry_no,

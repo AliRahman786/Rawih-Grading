@@ -77,9 +77,12 @@ import com.example.model.EvaluationType
 import com.example.model.Language
 import com.example.model.Narrator
 import com.example.ui.components.EvaluationItemCard
+import com.example.ui.components.ExtractedGradingChipRow
 import com.example.ui.components.GradingSummaryCard
 import com.example.ui.components.OfflineTranslationPanel
+import com.example.ui.components.buildHighlightedArabicText
 import com.example.ui.components.detectVerbatimGradingBadges
+import com.example.ui.components.extractVerbatimGradingsLocal
 import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.VerifiedEmerald
@@ -284,10 +287,20 @@ fun JarhWaTadilDetailScreen(
                       fontWeight = FontWeight.Bold,
                       color = VerifiedEmerald
                     )
+                    val bioGradings = remember(narrator.biographyArabic) {
+                      extractVerbatimGradingsLocal(narrator.biographyArabic)
+                    }
+                    val highlightedBio = remember(narrator.biographyArabic, bioGradings) {
+                      buildHighlightedArabicText(narrator.biographyArabic, bioGradings)
+                    }
+                    ExtractedGradingChipRow(
+                      gradings = bioGradings,
+                      language = language
+                    )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
                     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
                       Text(
-                        text = narrator.biographyArabic,
+                        text = highlightedBio,
                         modifier = Modifier.fillMaxWidth(),
                         style = MaterialTheme.typography.bodyLarge.copy(
                           fontFamily = FontFamily.Serif,

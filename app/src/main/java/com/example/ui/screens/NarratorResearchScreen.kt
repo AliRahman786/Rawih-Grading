@@ -64,11 +64,17 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Tab
+import androidx.compose.material3.TabRow
+import androidx.compose.material3.TabRowDefaults
+import androidx.compose.material3.TabRowDefaults.tabIndicatorOffset
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -96,11 +102,14 @@ import com.example.model.Language
 import com.example.model.Narrator
 import com.example.ui.components.AiResultDisplayCard
 import com.example.ui.components.EvaluationItemCard
+import com.example.ui.components.ExtractedGradingChipRow
 import com.example.ui.components.GradeBadge
 import com.example.ui.components.GradingBadgePill
 import com.example.ui.components.GradingSummaryCard
 import com.example.ui.components.OfflineTranslationPanel
+import com.example.ui.components.buildHighlightedArabicText
 import com.example.ui.components.detectVerbatimGradingBadges
+import com.example.ui.components.extractVerbatimGradingsLocal
 import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.VerifiedEmerald
@@ -143,6 +152,8 @@ fun NarratorResearchScreen(
   indexedBooks: List<IndexedBookInfo> = emptyList(),
   selectedBookTitleFilter: String? = null,
   citationResults: List<CitationResult> = emptyList(),
+  primaryBiographies: List<CitationResult> = emptyList(),
+  scholarlyMentions: List<CitationResult> = emptyList(),
   citationSearchSummary: CitationSearchSummary? = null,
   isWakingServer: Boolean = false,
   isSearchLoading: Boolean = false,
@@ -205,7 +216,9 @@ fun NarratorResearchScreen(
   }
 
   val selectedNarrator = narrators.find { it.id == selectedNarratorId } ?: narrators.firstOrNull()
-  val activeTabletCitation = selectedCitation ?: citationResults.firstOrNull()
+  val activeTabletCitation = selectedCitation
+    ?: primaryBiographies.firstOrNull()
+    ?: citationResults.firstOrNull()
 
   if (windowDimensions.isTabletOrExpanded) {
     Row(
@@ -248,6 +261,8 @@ fun NarratorResearchScreen(
 
           SearchResultsFeed(
             citationResults = citationResults,
+            primaryBiographies = primaryBiographies,
+            scholarlyMentions = scholarlyMentions,
             citationSearchSummary = citationSearchSummary,
             indexedBooks = indexedBooks,
             narrators = narrators,
@@ -344,6 +359,8 @@ fun NarratorResearchScreen(
 
       SearchResultsFeed(
         citationResults = citationResults,
+        primaryBiographies = primaryBiographies,
+        scholarlyMentions = scholarlyMentions,
         citationSearchSummary = citationSearchSummary,
         indexedBooks = indexedBooks,
         narrators = narrators,
@@ -801,6 +818,8 @@ fun NarratorSearchHeader(
 @Composable
 private fun SearchResultsFeed(
   citationResults: List<CitationResult>,
+  primaryBiographies: List<CitationResult>,
+  scholarlyMentions: List<CitationResult>,
   citationSearchSummary: CitationSearchSummary?,
   indexedBooks: List<IndexedBookInfo>,
   narrators: List<Narrator>,
@@ -813,8 +832,32 @@ private fun SearchResultsFeed(
   onNarratorSelected: (String) -> Unit,
   onToggleBookmark: (String) -> Unit
 ) {
-  val hasCitations = citationResults.isNotEmpty()
+  val effectivePrimary = remember(primaryBiographies, citationResults) {
+    if (primaryBiographies.isNotEmpty() || scholarlyMentions.isNotEmpty()) {
+      primaryBiographies
+    } else {
+      citationResults.filter { it.matchScope == "primary_biography" }
+    }
+  }
+  val effectiveMentions = remember(primaryBiographies, scholarlyMentions, citationResults) {
+    if (primaryBiographies.isNotEmpty() || scholarlyMentions.isNotEmpty()) {
+      scholarlyMentions
+    } else {
+      citationResults.filter { it.matchScope != "primary_biography" }
+    }
+  }
+  val primaryCount = citationSearchSummary?.primaryCount?.takeIf { it > 0 || effectivePrimary.isEmpty() }
+    ?: effectivePrimary.size
+  val mentionsCount = citationSearchSummary?.mentionsCount?.takeIf { it > 0 || effectiveMentions.isEmpty() }
+    ?: effectiveMentions.size
+
+  val hasCitations = citationResults.isNotEmpty() || effectivePrimary.isNotEmpty() || effectiveMentions.isNotEmpty()
   val hasNarrators = narrators.isNotEmpty()
+
+  var activeTabIndex by remember { mutableIntStateOf(0) }
+  LaunchedEffect(citationSearchSummary?.normalizedQuery, effectivePrimary.size, effectiveMentions.size) {
+    activeTabIndex = if (effectivePrimary.isEmpty() && effectiveMentions.isNotEmpty()) 1 else 0
+  }
 
   if (!hasCitations && !hasNarrators) {
     Card(
@@ -841,7 +884,7 @@ private fun SearchResultsFeed(
         Text(
           text = when {
             isSearchLoading -> if (language == Language.ARABIC) "جاري البحث في قاعدة بيانات Neon..." else "Searching Neon PostgreSQL..."
-            citationSearchSummary != null -> if (language == Language.ARABIC) "لا توجد نتائج مطابقة لهذا الاسم" else "No Matching Citations Found"
+            citationSearchSummary != null -> if (language == Language.ARABIC) "لا توجد نتائج مطابقة لهذا الاسم" else "No Exact Matching Citations Found"
             else -> if (language == Language.ARABIC) "ابحث في كتب الرجال المفهرسة" else "Search Indexed Rijal Volumes"
           },
           style = MaterialTheme.typography.titleSmall,
@@ -852,9 +895,9 @@ private fun SearchResultsFeed(
           text = when {
             citationSearchSummary != null -> {
               val totalEntries = indexedBooks.sumOf { it.totalEntries }
-              "Normalized query: \"${citationSearchSummary.normalizedQuery}\". " +
+              "Exact-narrator normalized query: \"${citationSearchSummary.normalizedQuery}\". " +
                 "Neon DB currently holds ${indexedBooks.size} indexed book(s) ($totalEntries entries). " +
-                "Try searching a shorter Arabic name or clearing the book filter."
+                "Verify full narrator spelling or clear the book filter."
             }
             indexedBooks.isEmpty() -> {
               "No EPUB entries are currently indexed in Neon PostgreSQL. Upload an EPUB in /admin or run the ETL pipeline, then tap Refresh."
@@ -872,41 +915,157 @@ private fun SearchResultsFeed(
     return
   }
 
-  LazyColumn(
-    modifier = modifier.testTag("search_results_list"),
+  val displayedCitations = if (activeTabIndex == 0) effectivePrimary else effectiveMentions
+
+  Column(
+    modifier = modifier,
     verticalArrangement = Arrangement.spacedBy(10.dp)
   ) {
     if (hasCitations) {
-      items(citationResults, key = { "citation_${it.id}" }) { citation ->
-        CitationResultCard(
-          citation = citation,
-          isSelected = citation.id == selectedCitationId,
-          language = language,
-          onClick = { onCitationSelected(citation) }
-        )
-      }
-    }
+      // Two-Tab Result View: Primary Biographies (ترجمة الراوي) vs Mentions (ذكره في التراجم)
+      Surface(
+        shape = RoundedCornerShape(10.dp),
+        color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
+        border = CardDefaults.outlinedCardBorder()
+      ) {
+        TabRow(
+          selectedTabIndex = activeTabIndex,
+          containerColor = Color.Transparent,
+          contentColor = ElegantGold,
+          indicator = { tabPositions ->
+            if (activeTabIndex < tabPositions.size) {
+              TabRowDefaults.SecondaryIndicator(
+                modifier = Modifier.tabIndicatorOffset(tabPositions[activeTabIndex]),
+                color = ElegantGold
+              )
+            }
+          }
+        ) {
+          Tab(
+            selected = activeTabIndex == 0,
+            onClick = { activeTabIndex = 0 },
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("tab_primary_biographies"),
+            text = {
+              Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                  text = if (language == Language.ARABIC) "ترجمة الراوي ($primaryCount)" else "Primary Biographies ($primaryCount)",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = if (activeTabIndex == 0) FontWeight.Bold else FontWeight.Medium,
+                  color = if (activeTabIndex == 0) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+                if (language != Language.ARABIC) {
+                  Text(
+                    text = "ترجمة الراوي",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (activeTabIndex == 0) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+                  )
+                }
+              }
+            }
+          )
 
-    if (hasNarrators) {
-      if (hasCitations) {
-        item(key = "section_narrators_divider") {
-          Text(
-            text = if (language == Language.ARABIC) "ملفات الرواة المسندة" else "Synced Narrator Dossiers",
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = ElegantGold,
-            modifier = Modifier.padding(top = 6.dp)
+          Tab(
+            selected = activeTabIndex == 1,
+            onClick = { activeTabIndex = 1 },
+            modifier = Modifier
+              .heightIn(min = 48.dp)
+              .testTag("tab_scholarly_mentions"),
+            text = {
+              Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                Text(
+                  text = if (language == Language.ARABIC) "ذكره في التراجم ($mentionsCount)" else "Mentions ($mentionsCount)",
+                  style = MaterialTheme.typography.labelMedium,
+                  fontWeight = if (activeTabIndex == 1) FontWeight.Bold else FontWeight.Medium,
+                  color = if (activeTabIndex == 1) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                  maxLines = 1,
+                  overflow = TextOverflow.Ellipsis
+                )
+                if (language != Language.ARABIC) {
+                  Text(
+                    text = "ذكره في التراجم",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (activeTabIndex == 1) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant
+                  )
+                }
+              }
+            }
           )
         }
       }
-      items(narrators, key = { "narrator_${it.id}" }) { narrator ->
-        NarratorListItem(
-          narrator = narrator,
-          isSelected = narrator.id == selectedNarratorId,
-          language = language,
-          onClick = { onNarratorSelected(narrator.id) },
-          onToggleBookmark = { onToggleBookmark(narrator.id) }
-        )
+    }
+
+    LazyColumn(
+      modifier = Modifier
+        .fillMaxWidth()
+        .weight(1f)
+        .testTag("search_results_list"),
+      verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+      if (hasCitations) {
+        if (displayedCitations.isEmpty()) {
+          item(key = "tab_empty_state_$activeTabIndex") {
+            Card(
+              modifier = Modifier
+                .fillMaxWidth()
+                .testTag("tab_empty_card_$activeTabIndex"),
+              colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f)),
+              shape = RoundedCornerShape(10.dp)
+            ) {
+              Text(
+                text = if (activeTabIndex == 0) {
+                  if (language == Language.ARABIC)
+                    "لم تُسجَّل ترجمة مستقلة مطابقة في العنوان؛ راجع تبويب (ذكره في التراجم)."
+                  else
+                    "No standalone biography heading matched verbatim. Switch to Mentions (ذكره في التراجم) to view citations in other entries."
+                } else {
+                  if (language == Language.ARABIC)
+                    "لا توجد إشارات إضافية في تراجم أخرى لهذا الراوي."
+                  else
+                    "No additional mentions in other biographies matched for this narrator."
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(14.dp)
+              )
+            }
+          }
+        } else {
+          items(displayedCitations, key = { "citation_${it.id}_${it.matchScope}" }) { citation ->
+            CitationResultCard(
+              citation = citation,
+              isSelected = citation.id == selectedCitationId,
+              language = language,
+              onClick = { onCitationSelected(citation) }
+            )
+          }
+        }
+      }
+
+      if (hasNarrators) {
+        if (hasCitations) {
+          item(key = "section_narrators_divider") {
+            Text(
+              text = if (language == Language.ARABIC) "ملفات الرواة المسندة" else "Synced Narrator Dossiers",
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = ElegantGold,
+              modifier = Modifier.padding(top = 6.dp)
+            )
+          }
+        }
+        items(narrators, key = { "narrator_${it.id}" }) { narrator ->
+          NarratorListItem(
+            narrator = narrator,
+            isSelected = narrator.id == selectedNarratorId,
+            language = language,
+            onClick = { onNarratorSelected(narrator.id) },
+            onToggleBookmark = { onToggleBookmark(narrator.id) }
+          )
+        }
       }
     }
   }
@@ -922,8 +1081,11 @@ fun CitationResultCard(
 ) {
   val context = LocalContext.current
   val provenance = remember(citation) { formatProvenanceHeader(citation) }
-  val verbatimBadges = remember(citation.headingDisplay, citation.bodyDisplay) {
-    detectVerbatimGradingBadges("${citation.headingDisplay} ${citation.bodyDisplay}")
+  val gradings = remember(citation.id, citation.extractedGradings, citation.bodyDisplay) {
+    citation.extractedGradings.ifEmpty { extractVerbatimGradingsLocal(citation.bodyDisplay) }
+  }
+  val highlightedBody = remember(citation.bodyDisplay, gradings) {
+    buildHighlightedArabicText(citation.bodyDisplay, gradings)
   }
   val hasValidDriveUrl = remember(citation.driveUrl) {
     val u = citation.driveUrl?.trim().orEmpty()
@@ -957,7 +1119,7 @@ fun CitationResultCard(
         .padding(14.dp),
       verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-      // Exact Provenance Header + Score Pill
+      // Exact Provenance Header + Match Scope Badge
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -975,21 +1137,29 @@ fun CitationResultCard(
             .testTag("citation_provenance_${citation.id}")
         )
         Spacer(modifier = Modifier.width(8.dp))
+        val isPrimary = citation.matchScope == "primary_biography"
+        val scopeColor = if (isPrimary) VerifiedEmerald else ElegantGold
         Surface(
           shape = RoundedCornerShape(6.dp),
-          color = VerifiedEmerald.copy(alpha = 0.14f)
+          color = scopeColor.copy(alpha = 0.14f)
         ) {
           Text(
-            text = String.format(Locale.US, "%.1fx", citation.matchScore),
+            text = if (isPrimary) "ترجمة الراوي" else "ذكره في التراجم",
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
-            color = VerifiedEmerald,
+            color = scopeColor,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
           )
         }
       }
 
-      // Verbatim Arabic Heading + Body in RTL Serif
+      // Compact Extracted Grading Chips Row (strictly verbatim; hidden if empty)
+      ExtractedGradingChipRow(
+        gradings = gradings,
+        language = language
+      )
+
+      // Verbatim Arabic Heading + Highlighted Body in RTL Serif
       CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Column(
           modifier = Modifier.fillMaxWidth(),
@@ -1005,27 +1175,15 @@ fun CitationResultCard(
             color = MaterialTheme.colorScheme.onSurface
           )
           Text(
-            text = citation.bodyDisplay,
+            text = highlightedBody,
             style = MaterialTheme.typography.bodyMedium.copy(
               fontFamily = FontFamily.Serif,
               lineHeight = 26.sp
             ),
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 5,
+            maxLines = 6,
             overflow = TextOverflow.Ellipsis
           )
-        }
-      }
-
-      // Deterministic Jarh wa Ta'dil Badges from Verbatim Arabic Text
-      if (verbatimBadges.isNotEmpty()) {
-        FlowRow(
-          horizontalArrangement = Arrangement.spacedBy(6.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-          verbatimBadges.take(4).forEach { badge ->
-            GradingBadgePill(badge = badge, language = language)
-          }
         }
       }
 
@@ -1138,6 +1296,12 @@ fun CitationDetailContent(
 ) {
   val context = LocalContext.current
   val provenance = remember(citation) { formatProvenanceHeader(citation) }
+  val gradings = remember(citation.id, citation.extractedGradings, citation.bodyDisplay) {
+    citation.extractedGradings.ifEmpty { extractVerbatimGradingsLocal(citation.bodyDisplay) }
+  }
+  val highlightedBody = remember(citation.bodyDisplay, gradings) {
+    buildHighlightedArabicText(citation.bodyDisplay, gradings)
+  }
   val verbatimBadges = remember(citation.headingDisplay, citation.bodyDisplay) {
     detectVerbatimGradingBadges("${citation.headingDisplay} ${citation.bodyDisplay}")
   }
@@ -1243,10 +1407,14 @@ fun CitationDetailContent(
             fontWeight = FontWeight.Bold,
             color = VerifiedEmerald
           )
+          ExtractedGradingChipRow(
+            gradings = gradings,
+            language = language
+          )
           HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
           CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Text(
-              text = citation.bodyDisplay,
+              text = highlightedBody,
               style = MaterialTheme.typography.bodyLarge.copy(
                 fontFamily = FontFamily.Serif,
                 lineHeight = 32.sp

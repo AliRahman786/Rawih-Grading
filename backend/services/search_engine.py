@@ -36,38 +36,50 @@ from backend.schemas.search import (
     BookReferenceItem,
     CitationSearchItem,
     DeterministicSearchResponse,
+    ExtractedGradingItem,
     IndexedBookSummary,
     NarratorSearchResult,
     SearchEngineResponse,
 )
 from backend.services.arabic_normalizer import (
     ArabicTextNormalizer,
+    build_exact_narrator_regex,
+    build_word_boundary_token_regex,
     has_arabic_script,
     normalize_arabic,
     transliterate_latin_to_arabic,
 )
+from backend.services.grading_extractor import extract_verbatim_gradings
 from backend.services.narrator_identity_service import NarratorIdentityService
 
 logger = logging.getLogger("rawihgrading.search_engine")
 
 # ==============================================================================
-# WEIGHTED DETERMINISTIC POSTGRESQL (pg_trgm) SEARCH SQL
+# STRICT EXACT-NARRATOR DETERMINISTIC POSTGRESQL SEARCH SQL (ZERO FUZZY / ZERO AI)
 # ==============================================================================
-# Single weighted SQL query executing strictly on Neon PostgreSQL with ZERO LLMs:
-#   - Tier 1 (10.0x): Exact match on narrator_aliases.alias_norm OR narrator_refs.heading_norm
-#                     (also matching heading_norm after stripping leading entry number)
-#   - Tier 2 ( 7.5x): Exact normalized substring in heading_norm OR all core tokens in heading_norm
-#                     OR primary name tokens in heading_norm with full tokens across heading+body
-#   - Tier 3 ( 5.0x): pg_trgm similarity() / word_similarity() on heading_norm / alias_norm
-#   - Tier 4 ( 1.0x): Substring / all-token / trigram match on body_norm or heading+body
+# Executes strictly on Neon PostgreSQL with PostgreSQL POSIX regex word-boundary
+# matching (`~`) over the FULL normalized narrator phrase:
+#   - Primary Biographies (`match_scope = 'primary_biography'`):
+#       * 10.0: Exact full-heading match (`heading_norm` or entry-stripped `heading_norm` == q_norm)
+#               or exact `narrator_aliases.alias_norm` match.
+#       *  8.5: Strict word-boundary full-phrase regex match in `heading_norm`
+#               (e.g. `(^|[^ء-ي])عمر +(ا)?بن +الخطاب([^ء-ي]|$)`).
+#       *  8.0: For 4+ token compound biographical queries starting with `<ism> بن <father>`
+#               (e.g. `ابراهيم بن شماس ابو اسحاق السمرقندي`), exact patronymic word-boundary
+#               match in `heading_norm` AND every remaining substantive token matched with
+#               word boundaries across `heading_norm || ' ' || body_norm`.
+#   - Scholarly Mentions (`match_scope = 'scholarly_mention'`):
+#       *  2.0: Strict word-boundary full-phrase regex match in `body_norm` ONLY (not in heading).
+#
+# ZERO loose `LIKE '%token%'` or fuzzy `pg_trgm` matching: searching `عمر بن الخطاب` NEVER
+# returns unrelated narrators sharing only `عمر` (such as `عمر بن عبد العزيز`).
 #
 # CRITICAL POSTGRESQL TYPE-SAFETY NOTES:
 #   1. `narrator_aliases.narrator_id` may be VARCHAR(36) on legacy DBs (migration 001)
 #      while `narrator_refs.narrator_id` is BIGINT (migration 006). Both sides are
 #      explicitly CAST to TEXT in the LEFT JOIN so PostgreSQL NEVER raises
 #      `operator does not exist: character varying = bigint`.
-#   2. Regex uses literal Arabic-Indic digits `٠-٩` (NOT `\u0660-\u0669`, which is
-#      invalid in standard PostgreSQL string literals).
+#   2. Regex uses literal Arabic-Indic digits `٠-٩` (NOT `\u0660-\u0669`).
 POSTGRES_WEIGHTED_SEARCH_SQL = """
 WITH alias_scores AS (
     SELECT
@@ -75,9 +87,7 @@ WITH alias_scores AS (
         MAX(
             CASE
                 WHEN na.alias_norm = %(q_norm)s THEN 10.0
-                WHEN na.alias_norm LIKE %(q_like)s THEN 7.5
-                WHEN na.alias_norm %% %(q_norm)s OR word_similarity(%(q_norm)s, na.alias_norm) >= 0.35
-                    THEN 5.0 * GREATEST(similarity(na.alias_norm, %(q_norm)s), word_similarity(%(q_norm)s, na.alias_norm), 0.35)
+                WHEN na.alias_norm ~ %(exact_regex)s THEN 9.0
                 ELSE 0.0
             END
         ) AS alias_weight
@@ -85,12 +95,11 @@ WITH alias_scores AS (
     WHERE na.alias_norm IS NOT NULL
       AND (
           na.alias_norm = %(q_norm)s
-          OR na.alias_norm %% %(q_norm)s
-          OR na.alias_norm LIKE %(q_like)s
+          OR na.alias_norm ~ %(exact_regex)s
       )
     GROUP BY CAST(na.narrator_id AS TEXT)
 ),
-scored_refs AS (
+matched_refs AS (
     SELECT
         r.id,
         r.narrator_id,
@@ -102,6 +111,22 @@ scored_refs AS (
         r.heading_display,
         r.body_display,
         r.drive_url,
+        CASE
+            WHEN r.heading_norm = %(q_norm)s
+              OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
+              OR COALESCE(a.alias_weight, 0.0) >= 9.0
+              OR r.heading_norm ~ %(exact_regex)s
+              OR (
+                  %(has_patronymic_compound)s
+                  AND r.heading_norm ~ %(patronymic_regex)s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
+                      WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
+                  )
+              )
+            THEN 'primary_biography'
+            ELSE 'scholarly_mention'
+        END AS match_scope,
         GREATEST(
             CASE
                 WHEN r.heading_norm = %(q_norm)s
@@ -111,40 +136,21 @@ scored_refs AS (
             END,
             COALESCE(a.alias_weight, 0.0),
             CASE
-                WHEN r.heading_norm LIKE %(q_like)s
-                  OR (
-                      %(token_count)s > 1
-                      AND NOT EXISTS (
-                          SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
-                          WHERE r.heading_norm NOT LIKE ('%%' || t.tok || '%%')
-                      )
-                  )
-                  OR (
-                      %(primary_token_count)s >= 2
-                      AND NOT EXISTS (
-                          SELECT 1 FROM unnest(%(q_primary_tokens)s::text[]) AS p(tok)
-                          WHERE r.heading_norm NOT LIKE ('%%' || p.tok || '%%')
-                      )
-                  )
-                THEN 7.5
+                WHEN r.heading_norm ~ %(exact_regex)s THEN 8.5
                 ELSE 0.0
             END,
             CASE
-                WHEN r.heading_norm %% %(q_norm)s OR word_similarity(%(q_norm)s, r.heading_norm) >= 0.38
-                    THEN 5.0 * GREATEST(similarity(r.heading_norm, %(q_norm)s), word_similarity(%(q_norm)s, r.heading_norm), 0.35)
+                WHEN %(has_patronymic_compound)s
+                  AND r.heading_norm ~ %(patronymic_regex)s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
+                      WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
+                  )
+                THEN 8.0
                 ELSE 0.0
             END,
             CASE
-                WHEN r.body_norm LIKE %(q_like)s
-                  OR (
-                      %(token_count)s > 1
-                      AND NOT EXISTS (
-                          SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
-                          WHERE (r.heading_norm || ' ' || r.body_norm) NOT LIKE ('%%' || t.tok || '%%')
-                      )
-                  )
-                  OR r.body_norm %% %(q_norm)s
-                THEN 1.0 * GREATEST(similarity(r.body_norm, %(q_norm)s), 0.25)
+                WHEN r.body_norm ~ %(exact_regex)s THEN 2.0
                 ELSE 0.0
             END
         ) AS match_score
@@ -158,22 +164,14 @@ scored_refs AS (
         AND (
             r.heading_norm = %(q_norm)s
             OR a.alias_weight IS NOT NULL
-            OR r.heading_norm %% %(q_norm)s
-            OR r.heading_norm LIKE %(q_like)s
-            OR r.body_norm %% %(q_norm)s
-            OR r.body_norm LIKE %(q_like)s
+            OR r.heading_norm ~ %(exact_regex)s
+            OR r.body_norm ~ %(exact_regex)s
             OR (
-                %(primary_token_count)s >= 2
+                %(has_patronymic_compound)s
+                AND r.heading_norm ~ %(patronymic_regex)s
                 AND NOT EXISTS (
-                    SELECT 1 FROM unnest(%(q_primary_tokens)s::text[]) AS p(tok)
-                    WHERE r.heading_norm NOT LIKE ('%%' || p.tok || '%%')
-                )
-            )
-            OR (
-                %(token_count)s > 1
-                AND NOT EXISTS (
-                    SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
-                    WHERE (r.heading_norm || ' ' || r.body_norm) NOT LIKE ('%%' || t.tok || '%%')
+                    SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
+                    WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
                 )
             )
         )
@@ -189,19 +187,30 @@ SELECT
     heading_display,
     body_display,
     drive_url,
+    match_scope,
     ROUND(match_score::numeric, 4)::float8 AS match_score,
-    COUNT(*) OVER() AS total_count
-FROM scored_refs
+    COUNT(*) OVER() AS total_count,
+    SUM(CASE WHEN match_scope = 'primary_biography' THEN 1 ELSE 0 END) OVER() AS primary_count,
+    SUM(CASE WHEN match_scope = 'scholarly_mention' THEN 1 ELSE 0 END) OVER() AS mentions_count
+FROM matched_refs
 WHERE match_score > 0.0
-ORDER BY match_score DESC, id ASC
+ORDER BY
+    CASE WHEN match_scope = 'primary_biography' THEN 0 ELSE 1 END ASC,
+    match_score DESC,
+    book_title ASC,
+    CASE WHEN volume ~ '^[0-9]+$' THEN volume::int ELSE 999999 END ASC,
+    volume ASC,
+    CASE WHEN page ~ '^[0-9]+$' THEN page::int ELSE 999999 END ASC,
+    page ASC,
+    id ASC
 LIMIT %(limit)s OFFSET %(offset)s;
 """
 
-# Pure standard-SQL fallback query against `narrator_refs` ONLY (no `pg_trgm`, no `narrator_aliases` join).
-# Automatically invoked if a host database lacks `pg_trgm` privileges or `narrator_aliases.alias_norm`,
-# guaranteeing `/api/v1/search` NEVER crashes with HTTP 500.
+# Pure standard-SQL strict exact-narrator fallback query against `narrator_refs` ONLY
+# (no `narrator_aliases` join, no `pg_trgm`). Automatically invoked if `narrator_aliases`
+# is unavailable, guaranteeing `/api/v1/search` NEVER crashes with HTTP 500.
 POSTGRES_FALLBACK_SEARCH_SQL = """
-WITH scored_refs AS (
+WITH matched_refs AS (
     SELECT
         r.id,
         r.narrator_id,
@@ -213,6 +222,21 @@ WITH scored_refs AS (
         r.heading_display,
         r.body_display,
         r.drive_url,
+        CASE
+            WHEN r.heading_norm = %(q_norm)s
+              OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
+              OR r.heading_norm ~ %(exact_regex)s
+              OR (
+                  %(has_patronymic_compound)s
+                  AND r.heading_norm ~ %(patronymic_regex)s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
+                      WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
+                  )
+              )
+            THEN 'primary_biography'
+            ELSE 'scholarly_mention'
+        END AS match_scope,
         GREATEST(
             CASE
                 WHEN r.heading_norm = %(q_norm)s
@@ -221,34 +245,21 @@ WITH scored_refs AS (
                 ELSE 0.0
             END,
             CASE
-                WHEN r.heading_norm LIKE %(q_like)s
-                  OR (
-                      %(token_count)s > 1
-                      AND NOT EXISTS (
-                          SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
-                          WHERE r.heading_norm NOT LIKE ('%%' || t.tok || '%%')
-                      )
-                  )
-                  OR (
-                      %(primary_token_count)s >= 2
-                      AND NOT EXISTS (
-                          SELECT 1 FROM unnest(%(q_primary_tokens)s::text[]) AS p(tok)
-                          WHERE r.heading_norm NOT LIKE ('%%' || p.tok || '%%')
-                      )
-                  )
-                THEN 7.5
+                WHEN r.heading_norm ~ %(exact_regex)s THEN 8.5
                 ELSE 0.0
             END,
             CASE
-                WHEN r.body_norm LIKE %(q_like)s
-                  OR (
-                      %(token_count)s > 1
-                      AND NOT EXISTS (
-                          SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
-                          WHERE (r.heading_norm || ' ' || r.body_norm) NOT LIKE ('%%' || t.tok || '%%')
-                      )
+                WHEN %(has_patronymic_compound)s
+                  AND r.heading_norm ~ %(patronymic_regex)s
+                  AND NOT EXISTS (
+                      SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
+                      WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
                   )
-                THEN 1.0
+                THEN 8.0
+                ELSE 0.0
+            END,
+            CASE
+                WHEN r.body_norm ~ %(exact_regex)s THEN 2.0
                 ELSE 0.0
             END
         ) AS match_score
@@ -258,20 +269,14 @@ WITH scored_refs AS (
         AND (%(volume)s::text IS NULL OR r.volume = %(volume)s::text)
         AND (
             r.heading_norm = %(q_norm)s
-            OR r.heading_norm LIKE %(q_like)s
-            OR r.body_norm LIKE %(q_like)s
+            OR r.heading_norm ~ %(exact_regex)s
+            OR r.body_norm ~ %(exact_regex)s
             OR (
-                %(primary_token_count)s >= 2
+                %(has_patronymic_compound)s
+                AND r.heading_norm ~ %(patronymic_regex)s
                 AND NOT EXISTS (
-                    SELECT 1 FROM unnest(%(q_primary_tokens)s::text[]) AS p(tok)
-                    WHERE r.heading_norm NOT LIKE ('%%' || p.tok || '%%')
-                )
-            )
-            OR (
-                %(token_count)s > 1
-                AND NOT EXISTS (
-                    SELECT 1 FROM unnest(%(q_tokens)s::text[]) AS t(tok)
-                    WHERE (r.heading_norm || ' ' || r.body_norm) NOT LIKE ('%%' || t.tok || '%%')
+                    SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
+                    WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
                 )
             )
         )
@@ -287,11 +292,22 @@ SELECT
     heading_display,
     body_display,
     drive_url,
+    match_scope,
     ROUND(match_score::numeric, 4)::float8 AS match_score,
-    COUNT(*) OVER() AS total_count
-FROM scored_refs
+    COUNT(*) OVER() AS total_count,
+    SUM(CASE WHEN match_scope = 'primary_biography' THEN 1 ELSE 0 END) OVER() AS primary_count,
+    SUM(CASE WHEN match_scope = 'scholarly_mention' THEN 1 ELSE 0 END) OVER() AS mentions_count
+FROM matched_refs
 WHERE match_score > 0.0
-ORDER BY match_score DESC, id ASC
+ORDER BY
+    CASE WHEN match_scope = 'primary_biography' THEN 0 ELSE 1 END ASC,
+    match_score DESC,
+    book_title ASC,
+    CASE WHEN volume ~ '^[0-9]+$' THEN volume::int ELSE 999999 END ASC,
+    volume ASC,
+    CASE WHEN page ~ '^[0-9]+$' THEN page::int ELSE 999999 END ASC,
+    page ASC,
+    id ASC
 LIMIT %(limit)s OFFSET %(offset)s;
 """
 
@@ -310,112 +326,55 @@ _LEADING_ENTRY_NUM_RE = re.compile(r"^\s*[\(\[]?[0-9\u0660-\u0669]+[\)\]]?\s*[-�
 _ARABIC_CONNECTOR_TOKENS = {"بن", "ابن", "بنت", "ابو", "ابي", "ابا", "عن", "من", "في"}
 
 
+def _natural_sort_key(value: str) -> Tuple[int, int, str]:
+    s = str(value or "").strip()
+    if s.isdigit():
+        return (0, int(s), s)
+    m = re.search(r"\d+", s)
+    if m:
+        return (1, int(m.group(0)), s)
+    return (2, 0, s)
+
+
 def _sort_volumes(volumes: List[str]) -> List[str]:
     """Sorts volume identifiers naturally (2, 3, ..., 9, 10, 11, 12 instead of 10, 11, 12, 2)."""
-    def _vol_key(v: str) -> Tuple[int, int, str]:
-        s = str(v).strip()
-        if s.isdigit():
-            return (0, int(s), s)
-        m = re.search(r"\d+", s)
-        if m:
-            return (1, int(m.group(0)), s)
-        return (2, 0, s)
-
-    return sorted([str(v) for v in volumes], key=_vol_key)
+    return sorted([str(v) for v in volumes], key=_natural_sort_key)
 
 
-def _extract_search_tokens(q_norm: str) -> Tuple[List[str], List[str]]:
+def _build_strict_query_patterns(q_norm: str) -> Tuple[str, bool, str, List[str]]:
     """
-    Splits normalized Arabic query into:
-      1) `core_tokens`: substantive name/nisbah tokens with leading `ال` stripped from long
-         nisbahs (so `السمرقندي` -> `سمرقندي`, which matches both `السمرقندي` and `سمرقندي`
-         via LIKE) and grammatical case-inflected connectors (`بن`/`ابن`/`ابو`/`ابي`/`ابا`)
-         excluded when at least 2 substantive tokens exist.
-      2) `primary_tokens`: the first 2 substantive tokens (typically narrator's ism + father's ism,
-         e.g. `['ابراهيم', 'شماس']` or `['صالح', 'حيان']`) so long biographical queries still
-         match concise EPUB headings like `إبراهيم بن شماس`.
+    Constructs strict word-boundary regexes for exact-narrator search:
+      1) `exact_regex`: exact full-phrase word-boundary regex for `q_norm`
+         (e.g. `(^|[^ء-ي])عمر +(ا)?بن +الخطاب([^ء-ي]|$)`).
+      2) For 4+ token biographical queries starting with `<ism> بن <father>`
+         (e.g. `ابراهيم بن شماس ابو اسحاق السمرقندي`), also builds:
+         - `has_patronymic_compound = True`
+         - `patronymic_regex`: strict word-boundary regex for `<ism> (ا)?بن <father>`
+         - `extra_token_regexes`: strict word-boundary regexes for EVERY remaining
+           substantive kunyah/nisbah token so long queries split across heading+body
+           match ONLY that exact narrator and NEVER unrelated namesakes.
     """
-    raw_tokens = [t.strip() for t in q_norm.split() if len(t.strip()) >= 2]
+    exact_regex = build_exact_narrator_regex(q_norm)
+    tokens = [t for t in q_norm.split() if t]
+    has_patronymic_compound = False
+    patronymic_regex = exact_regex
+    extra_token_regexes: List[str] = []
 
-    def _canonical_tok(tok: str) -> str:
-        # Strip leading `ال` on longer tokens (>= 5 chars) so `السمرقندي` matches both
-        # `السمرقندي` and `سمرقندي` via substring LIKE
-        if tok.startswith("ال") and len(tok) >= 5:
-            return tok[2:]
-        if tok == "ابن":
-            return "بن"
-        return tok
+    if len(tokens) >= 4 and tokens[1] in ("بن", "ابن") and len(tokens[0]) >= 2 and len(tokens[2]) >= 2:
+        patronymic_phrase = f"{tokens[0]} بن {tokens[2]}"
+        patronymic_regex = build_exact_narrator_regex(patronymic_phrase)
+        remaining = [t for t in tokens[3:] if t not in _ARABIC_CONNECTOR_TOKENS and len(t) >= 2]
+        if remaining:
+            extra_token_regexes = [
+                rx for rx in (build_word_boundary_token_regex(tok) for tok in remaining) if rx
+            ]
+            has_patronymic_compound = bool(patronymic_regex and extra_token_regexes)
 
-    substantive: List[str] = []
-    seen_sub = set()
-    for tok in raw_tokens:
-        if tok in _ARABIC_CONNECTOR_TOKENS:
-            continue
-        ct = _canonical_tok(tok)
-        if ct and ct not in seen_sub:
-            seen_sub.add(ct)
-            substantive.append(ct)
-        if len(substantive) >= 6:
-            break
-
-    if len(substantive) >= 2:
-        core_tokens = substantive
-    else:
-        seen_all = set()
-        core_tokens = []
-        for tok in raw_tokens:
-            ct = _canonical_tok(tok)
-            if ct and ct not in seen_all:
-                seen_all.add(ct)
-                core_tokens.append(ct)
-            if len(core_tokens) >= 6:
-                break
-
-    primary_tokens = substantive[:2] if len(substantive) >= 2 else []
-    return core_tokens, primary_tokens
-
-
-def _token_matches_text(tok: str, haystack_norm: str) -> bool:
-    if tok in haystack_norm:
-        return True
-    # Classical Arabic patronymic & kunyah case-inflection equivalence
-    if tok in ("بن", "ابن"):
-        return (" بن " in f" {haystack_norm} ") or (" ابن " in f" {haystack_norm} ")
-    if tok in ("ابو", "ابي", "ابا"):
-        return any(f" {v} " in f" {haystack_norm} " for v in ("ابو", "ابي", "ابا"))
-    return False
-
-
-def _all_tokens_present(tokens: List[str], haystack_norm: str) -> bool:
-    if len(tokens) < 2:
-        return False
-    return all(_token_matches_text(t, haystack_norm) for t in tokens)
+    return exact_regex, has_patronymic_compound, patronymic_regex, extra_token_regexes
 
 
 def _strip_leading_entry_number(heading_norm: str) -> str:
     return _LEADING_ENTRY_NUM_RE.sub("", heading_norm or "").strip()
-
-
-def _trigram_set(value: str) -> set:
-    if not value:
-        return set()
-    padded = f"  {value} "
-    return {padded[i : i + 3] for i in range(max(1, len(padded) - 2))}
-
-
-def _trigram_similarity(a: str, b: str) -> float:
-    """
-    Deterministic pure-Python equivalent of PostgreSQL pg_trgm `similarity(a, b)`
-    used only for local SQLite unit test verification.
-    """
-    if not a or not b:
-        return 0.0
-    ta = _trigram_set(a)
-    tb = _trigram_set(b)
-    union = ta | tb
-    if not union:
-        return 0.0
-    return len(ta & tb) / float(len(union))
 
 
 def _prepare_deterministic_query(raw_query: str) -> str:
@@ -434,17 +393,50 @@ def _prepare_deterministic_query(raw_query: str) -> str:
     return converted if converted else normalize_arabic(raw_query)
 
 
+def _build_citation_item(
+    row_id: int,
+    narrator_id: Optional[int],
+    book_title: str,
+    edition: Optional[str],
+    volume: str,
+    page: str,
+    entry_no: Optional[str],
+    heading_display: str,
+    body_display: str,
+    drive_url: Optional[str],
+    match_score: float,
+    match_scope: str,
+) -> CitationSearchItem:
+    raw_gradings = extract_verbatim_gradings(body_display or "")
+    extracted_gradings = [ExtractedGradingItem(**g) for g in raw_gradings]
+    return CitationSearchItem(
+        id=row_id,
+        narrator_id=narrator_id,
+        book_title=book_title,
+        edition=edition,
+        volume=volume,
+        page=page,
+        page_number=page,
+        entry_no=entry_no,
+        entry_number=entry_no,
+        heading_display=heading_display,
+        header_display=heading_display,
+        body_display=body_display,
+        drive_url=drive_url,
+        match_score=match_score,
+        match_scope=match_scope,
+        extracted_gradings=extracted_gradings,
+    )
+
+
 class DeterministicRijalSearchEngine:
     """
-    100% deterministic, zero-hallucination Hadith Narrator (Rijal) Search Engine.
+    100% deterministic, zero-hallucination Exact-Narrator Hadith (Rijal) Search Engine.
     - ZERO runtime LLM / AI calls.
+    - Enforces strict full-phrase word-boundary regex matching (no loose partial-name hits).
     - Returns verbatim `heading_display` and `body_display` stored in Neon PostgreSQL.
-    - Supports both Arabic script queries and deterministic Latin/Romanized narrator queries.
-    - Enforces 4-tier weighted ranking:
-      1) Exact match on `narrator_aliases.alias_norm` or `narrator_refs.heading_norm` -> 10.0x
-      2) Substring or core-token match inside `heading_norm`                          ->  7.5x
-      3) Trigram similarity on `heading_norm` / `alias_norm`                          ->  5.0x
-      4) Substring / multi-token AND / trigram match on `body_norm` / heading+body    ->  1.0x
+    - Splits results into `primary_biographies` (heading match) and `scholarly_mentions` (body only).
+    - Attaches 100% deterministic, negation-aware verbatim `extracted_gradings` from `body_display`.
     """
 
     @classmethod
@@ -483,39 +475,37 @@ class DeterministicRijalSearchEngine:
                 book_title=clean_book,
                 volume=clean_volume,
                 total_count=0,
+                primary_count=0,
+                mentions_count=0,
                 execution_time_ms=elapsed_ms,
                 limit=safe_limit,
                 offset=safe_offset,
+                primary_biographies=[],
+                scholarly_mentions=[],
                 citations=[],
             )
 
-        # Escape SQL LIKE wildcards in user input so `%` and `_` are matched literally
-        escaped_like = q_norm.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-        q_like = f"%{escaped_like}%"
-        q_tokens, q_primary_tokens = _extract_search_tokens(q_norm)
-        escaped_tokens = [
-            t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            for t in q_tokens
-        ]
-        escaped_primary = [
-            t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-            for t in q_primary_tokens
-        ]
+        exact_regex, has_patronymic_compound, patronymic_regex, extra_token_regexes = (
+            _build_strict_query_patterns(q_norm)
+        )
 
         # Prefer psycopg v3 pool against Neon PostgreSQL unless caller explicitly passed a SQLite test session
         if not cls._is_sqlite_session(db):
             from backend.database import get_psycopg_pool
             if get_psycopg_pool() is not None:
-                rows, total_count = cls._search_postgres_psycopg(
+                rows, total_count, primary_count, mentions_count = cls._search_postgres_psycopg_detailed(
                     q_norm=q_norm,
-                    q_like=q_like,
-                    q_tokens=escaped_tokens,
-                    q_primary_tokens=escaped_primary,
+                    exact_regex=exact_regex,
+                    has_patronymic_compound=has_patronymic_compound,
+                    patronymic_regex=patronymic_regex,
+                    extra_token_regexes=extra_token_regexes,
                     book_title=clean_book,
                     volume=clean_volume,
                     limit=safe_limit,
                     offset=safe_offset,
                 )
+                primary_biographies = [r for r in rows if r.match_scope == "primary_biography"]
+                scholarly_mentions = [r for r in rows if r.match_scope != "primary_biography"]
                 elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
                 return DeterministicSearchResponse(
                     query=raw_query,
@@ -523,24 +513,31 @@ class DeterministicRijalSearchEngine:
                     book_title=clean_book,
                     volume=clean_volume,
                     total_count=total_count,
+                    primary_count=primary_count,
+                    mentions_count=mentions_count,
                     execution_time_ms=elapsed_ms,
                     limit=safe_limit,
                     offset=safe_offset,
+                    primary_biographies=primary_biographies,
+                    scholarly_mentions=scholarly_mentions,
                     citations=rows,
                 )
 
         # SQLAlchemy / SQLite deterministic execution path (for local tests or non-psycopg environments)
-        rows, total_count = cls._search_sqlalchemy(
+        rows, total_count, primary_count, mentions_count = cls._search_sqlalchemy(
             db=db,
             q_norm=q_norm,
-            q_like=q_like,
-            q_tokens=q_tokens,
-            q_primary_tokens=q_primary_tokens,
+            exact_regex=exact_regex,
+            has_patronymic_compound=has_patronymic_compound,
+            patronymic_regex=patronymic_regex,
+            extra_token_regexes=extra_token_regexes,
             book_title=clean_book,
             volume=clean_volume,
             limit=safe_limit,
             offset=safe_offset,
         )
+        primary_biographies = [r for r in rows if r.match_scope == "primary_biography"]
+        scholarly_mentions = [r for r in rows if r.match_scope != "primary_biography"]
         elapsed_ms = round((time.perf_counter() - started) * 1000.0, 2)
         return DeterministicSearchResponse(
             query=raw_query,
@@ -548,18 +545,22 @@ class DeterministicRijalSearchEngine:
             book_title=clean_book,
             volume=clean_volume,
             total_count=total_count,
+            primary_count=primary_count,
+            mentions_count=mentions_count,
             execution_time_ms=elapsed_ms,
             limit=safe_limit,
             offset=safe_offset,
+            primary_biographies=primary_biographies,
+            scholarly_mentions=scholarly_mentions,
             citations=rows,
         )
 
     @classmethod
-    def _rows_to_citations(cls, fetched: List[Any]) -> Tuple[List[CitationSearchItem], int]:
+    def _rows_to_citations(cls, fetched: List[Any]) -> Tuple[List[CitationSearchItem], int, int, int]:
         total_count = int(fetched[0]["total_count"]) if fetched else 0
         citations = [
-            CitationSearchItem(
-                id=int(row["id"]),
+            _build_citation_item(
+                row_id=int(row["id"]),
                 narrator_id=int(row["narrator_id"]) if row.get("narrator_id") is not None else None,
                 book_title=row["book_title"],
                 edition=row.get("edition"),
@@ -570,32 +571,68 @@ class DeterministicRijalSearchEngine:
                 body_display=row["body_display"],
                 drive_url=row.get("drive_url"),
                 match_score=float(row["match_score"]),
+                match_scope=str(row.get("match_scope") or "primary_biography"),
             )
             for row in fetched
         ]
-        return citations, total_count
+        if fetched and "primary_count" in fetched[0] and fetched[0]["primary_count"] is not None:
+            primary_count = int(fetched[0]["primary_count"])
+            mentions_count = int(fetched[0].get("mentions_count") or 0)
+        else:
+            primary_count = sum(1 for c in citations if c.match_scope == "primary_biography")
+            mentions_count = sum(1 for c in citations if c.match_scope != "primary_biography")
+        return citations, total_count, primary_count, mentions_count
 
     @classmethod
     def _search_postgres_psycopg(
         cls,
         q_norm: str,
-        q_like: str,
-        q_tokens: List[str],
-        q_primary_tokens: List[str],
+        q_like: str = "",
+        q_tokens: Optional[List[str]] = None,
+        q_primary_tokens: Optional[List[str]] = None,
+        book_title: Optional[str] = None,
+        volume: Optional[str] = None,
+        limit: int = 25,
+        offset: int = 0,
+    ) -> Tuple[List[CitationSearchItem], int]:
+        """Backward-compatible wrapper returning `(citations, total_count)`."""
+        exact_regex, has_patronymic_compound, patronymic_regex, extra_token_regexes = (
+            _build_strict_query_patterns(q_norm)
+        )
+        citations, total_count, _, _ = cls._search_postgres_psycopg_detailed(
+            q_norm=q_norm,
+            exact_regex=exact_regex,
+            has_patronymic_compound=has_patronymic_compound,
+            patronymic_regex=patronymic_regex,
+            extra_token_regexes=extra_token_regexes,
+            book_title=book_title,
+            volume=volume,
+            limit=limit,
+            offset=offset,
+        )
+        return citations, total_count
+
+    @classmethod
+    def _search_postgres_psycopg_detailed(
+        cls,
+        q_norm: str,
+        exact_regex: str,
+        has_patronymic_compound: bool,
+        patronymic_regex: str,
+        extra_token_regexes: List[str],
         book_title: Optional[str],
         volume: Optional[str],
         limit: int,
         offset: int,
-    ) -> Tuple[List[CitationSearchItem], int]:
+    ) -> Tuple[List[CitationSearchItem], int, int, int]:
         from backend.database import ensure_neon_search_schema, get_psycopg_conn
 
         params = {
             "q_norm": q_norm,
-            "q_like": q_like,
-            "q_tokens": q_tokens,
-            "token_count": len(q_tokens),
-            "q_primary_tokens": q_primary_tokens,
-            "primary_token_count": len(q_primary_tokens),
+            "exact_regex": exact_regex,
+            "has_patronymic_compound": has_patronymic_compound,
+            "patronymic_regex": patronymic_regex,
+            "extra_token_regexes": extra_token_regexes,
             "book_title": book_title,
             "volume": volume,
             "limit": limit,
@@ -609,12 +646,11 @@ class DeterministicRijalSearchEngine:
             return cls._rows_to_citations(fetched)
         except Exception as primary_exc:
             logger.exception(
-                "Primary pg_trgm search query failed on Neon PostgreSQL (%s); "
+                "Primary exact-narrator search query failed on Neon PostgreSQL (%s); "
                 "ensuring schema and falling back to standard deterministic SQL.",
                 primary_exc,
             )
             ensure_neon_search_schema(force=True)
-            # Retry once with primary query in case ensure_neon_search_schema just added pg_trgm / alias_norm
             try:
                 with get_psycopg_conn() as conn:
                     with conn.cursor() as cur:
@@ -623,7 +659,7 @@ class DeterministicRijalSearchEngine:
                 return cls._rows_to_citations(fetched)
             except Exception as retry_exc:
                 logger.warning(
-                    "Primary pg_trgm search retry still failed (%s); executing zero-500 fallback query on narrator_refs.",
+                    "Primary exact-narrator search retry still failed (%s); executing zero-500 fallback query on narrator_refs.",
                     retry_exc,
                 )
                 with get_psycopg_conn() as conn:
@@ -637,11 +673,10 @@ class DeterministicRijalSearchEngine:
         return text(
             sql_str
             .replace("%(q_norm)s", ":q_norm")
-            .replace("%(q_like)s", ":q_like")
-            .replace("%(q_tokens)s", ":q_tokens")
-            .replace("%(token_count)s", ":token_count")
-            .replace("%(q_primary_tokens)s", ":q_primary_tokens")
-            .replace("%(primary_token_count)s", ":primary_token_count")
+            .replace("%(exact_regex)s", ":exact_regex")
+            .replace("%(has_patronymic_compound)s", ":has_patronymic_compound")
+            .replace("%(patronymic_regex)s", ":patronymic_regex")
+            .replace("%(extra_token_regexes)s", ":extra_token_regexes")
             .replace("%(book_title)s", ":book_title")
             .replace("%(volume)s", ":volume")
             .replace("%(limit)s", ":limit")
@@ -654,36 +689,28 @@ class DeterministicRijalSearchEngine:
         cls,
         db: Optional[Session],
         q_norm: str,
-        q_like: str,
-        q_tokens: List[str],
-        q_primary_tokens: List[str],
+        exact_regex: str,
+        has_patronymic_compound: bool,
+        patronymic_regex: str,
+        extra_token_regexes: List[str],
         book_title: Optional[str],
         volume: Optional[str],
         limit: int,
         offset: int,
-    ) -> Tuple[List[CitationSearchItem], int]:
+    ) -> Tuple[List[CitationSearchItem], int, int, int]:
         if db is None:
-            return [], 0
+            return [], 0, 0, 0
 
         bind = db.get_bind()
         is_pg = bind is not None and bind.dialect.name == "postgresql"
 
         if is_pg:
-            escaped_tokens = [
-                t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                for t in q_tokens
-            ]
-            escaped_primary = [
-                t.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-                for t in q_primary_tokens
-            ]
             sa_params = {
                 "q_norm": q_norm,
-                "q_like": q_like,
-                "q_tokens": escaped_tokens,
-                "token_count": len(escaped_tokens),
-                "q_primary_tokens": escaped_primary,
-                "primary_token_count": len(escaped_primary),
+                "exact_regex": exact_regex,
+                "has_patronymic_compound": has_patronymic_compound,
+                "patronymic_regex": patronymic_regex,
+                "extra_token_regexes": extra_token_regexes,
                 "book_title": book_title,
                 "volume": volume,
                 "limit": limit,
@@ -695,7 +722,7 @@ class DeterministicRijalSearchEngine:
                 return cls._rows_to_citations(res)
             except Exception as sa_exc:
                 logger.warning(
-                    "SQLAlchemy pg_trgm search failed (%s); falling back to standard narrator_refs SQL.",
+                    "SQLAlchemy exact-narrator search failed (%s); falling back to standard narrator_refs SQL.",
                     sa_exc,
                 )
                 try:
@@ -706,7 +733,11 @@ class DeterministicRijalSearchEngine:
                 res = db.execute(fallback_sql, sa_params).mappings().all()
                 return cls._rows_to_citations(res)
 
-        # Deterministic SQLite evaluation mirroring the exact 10.0x / 7.5x / 5.0x / 1.0x weights
+        # Deterministic SQLite evaluation mirroring the exact PostgreSQL POSIX word-boundary regexes
+        compiled_exact = re.compile(exact_regex) if exact_regex else None
+        compiled_patronymic = re.compile(patronymic_regex) if has_patronymic_compound and patronymic_regex else None
+        compiled_extras = [re.compile(rx) for rx in extra_token_regexes] if has_patronymic_compound else []
+
         alias_weights: Dict[str, float] = {}
         try:
             alias_rows = db.execute(
@@ -718,13 +749,10 @@ class DeterministicRijalSearchEngine:
                 if nid is None or not a_norm:
                     continue
                 nid_key = str(nid)
-                sim = _trigram_similarity(a_norm, q_norm)
                 if a_norm == q_norm:
                     w = 10.0
-                elif q_norm in a_norm or _all_tokens_present(q_tokens, a_norm):
-                    w = 7.5
-                elif sim >= 0.30:
-                    w = 5.0 * max(sim, 0.35)
+                elif compiled_exact and compiled_exact.search(a_norm):
+                    w = 9.0
                 else:
                     w = 0.0
                 if w > alias_weights.get(nid_key, 0.0):
@@ -750,7 +778,10 @@ class DeterministicRijalSearchEngine:
             params,
         ).mappings().all()
 
-        scored: List[Tuple[float, int, CitationSearchItem]] = []
+        scored: List[Tuple[int, float, str, Tuple[int, int, str], Tuple[int, int, str], int, CitationSearchItem]] = []
+        primary_count = 0
+        mentions_count = 0
+
         for r in ref_rows:
             h_norm = r["heading_norm"] or ""
             b_norm = r["body_norm"] or ""
@@ -762,38 +793,38 @@ class DeterministicRijalSearchEngine:
 
             exact_score = 10.0 if (h_norm == q_norm or stripped_h == q_norm) else 0.0
             alias_score = alias_weights.get(nid_key, 0.0) if nid_key is not None else 0.0
+            heading_exact_score = 8.5 if (compiled_exact and compiled_exact.search(h_norm)) else 0.0
 
-            heading_phrase_score = (
-                7.5
-                if (
-                    q_norm in h_norm
-                    or _all_tokens_present(q_tokens, h_norm)
-                    or (len(q_primary_tokens) >= 2 and _all_tokens_present(q_primary_tokens, h_norm))
-                )
-                else 0.0
+            patronymic_compound_score = 0.0
+            if (
+                has_patronymic_compound
+                and compiled_patronymic is not None
+                and compiled_patronymic.search(h_norm)
+                and all(rx.search(combined_norm) for rx in compiled_extras)
+            ):
+                patronymic_compound_score = 8.0
+
+            is_primary = (
+                exact_score > 0.0
+                or alias_score >= 9.0
+                or heading_exact_score > 0.0
+                or patronymic_compound_score > 0.0
             )
-
-            h_sim = _trigram_similarity(h_norm, q_norm)
-            heading_trgm_score = 5.0 * max(h_sim, 0.35) if h_sim >= 0.30 else 0.0
-
-            b_sim = _trigram_similarity(b_norm, q_norm)
-            body_score = (
-                1.0 * max(b_sim, 0.25)
-                if (
-                    q_norm in b_norm
-                    or _all_tokens_present(q_tokens, combined_norm)
-                    or b_sim >= 0.30
-                )
-                else 0.0
-            )
+            body_exact_score = 2.0 if (compiled_exact and compiled_exact.search(b_norm)) else 0.0
 
             final_score = round(
-                max(exact_score, alias_score, heading_phrase_score, heading_trgm_score, body_score),
+                max(exact_score, alias_score, heading_exact_score, patronymic_compound_score, body_exact_score),
                 4,
             )
             if final_score > 0.0:
-                item = CitationSearchItem(
-                    id=int(r["id"]),
+                match_scope = "primary_biography" if is_primary else "scholarly_mention"
+                if is_primary:
+                    primary_count += 1
+                else:
+                    mentions_count += 1
+
+                item = _build_citation_item(
+                    row_id=int(r["id"]),
                     narrator_id=nid_int,
                     book_title=r["book_title"],
                     edition=r.get("edition"),
@@ -804,13 +835,24 @@ class DeterministicRijalSearchEngine:
                     body_display=r["body_display"],
                     drive_url=r.get("drive_url"),
                     match_score=final_score,
+                    match_scope=match_scope,
                 )
-                scored.append((final_score, int(r["id"]), item))
+                scored.append(
+                    (
+                        0 if is_primary else 1,
+                        -final_score,
+                        item.book_title,
+                        _natural_sort_key(item.volume),
+                        _natural_sort_key(item.page),
+                        item.id,
+                        item,
+                    )
+                )
 
-        scored.sort(key=lambda tup: (-tup[0], tup[1]))
+        scored.sort(key=lambda tup: (tup[0], tup[1], tup[2], tup[3], tup[4], tup[5]))
         total_count = len(scored)
-        sliced = [tup[2] for tup in scored[offset : offset + limit]]
-        return sliced, total_count
+        sliced = [tup[6] for tup in scored[offset : offset + limit]]
+        return sliced, total_count, primary_count, mentions_count
 
     @classmethod
     def list_indexed_books(cls, db: Optional[Session] = None) -> List[IndexedBookSummary]:

@@ -46,6 +46,8 @@ data class MainUiState(
   val indexedBooks: List<IndexedBookInfo> = emptyList(),
   val selectedBookTitleFilter: String? = null,
   val citationResults: List<CitationResult> = emptyList(),
+  val primaryBiographies: List<CitationResult> = emptyList(),
+  val scholarlyMentions: List<CitationResult> = emptyList(),
   val citationSearchSummary: CitationSearchSummary? = null,
   val isWakingServer: Boolean = false,
   val isSearchLoading: Boolean = false
@@ -195,6 +197,18 @@ class MainViewModel : ViewModel() {
     viewModelScope.launch {
       RawihRepository.citationResults.collect { citations ->
         _uiState.update { it.copy(citationResults = citations) }
+      }
+    }
+
+    viewModelScope.launch {
+      RawihRepository.primaryBiographies.collect { primary ->
+        _uiState.update { it.copy(primaryBiographies = primary) }
+      }
+    }
+
+    viewModelScope.launch {
+      RawihRepository.scholarlyMentions.collect { mentions ->
+        _uiState.update { it.copy(scholarlyMentions = mentions) }
       }
     }
 
