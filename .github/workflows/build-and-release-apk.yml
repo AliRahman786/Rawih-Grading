@@ -242,6 +242,9 @@ jobs:
             --tests "com.example.RawihViewModelTest" \
             --tests "com.example.EpubProcessingServiceTest" \
             --tests "com.example.JarhWaTadilDetailTest" \
+            --tests "com.example.DigitalLibraryTest" \
+            --tests "com.example.OfflineTranslatorAndGeminiServiceTest" \
+            --tests "com.example.NarratorProfileComponentTest" \
             -Dorg.gradle.jvmargs="-Xmx3g -Dfile.encoding=UTF-8 -Djava.awt.headless=true" \
             --max-workers=2 \
             --no-configuration-cache

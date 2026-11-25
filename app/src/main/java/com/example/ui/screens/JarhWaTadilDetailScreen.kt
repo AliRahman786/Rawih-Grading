@@ -72,17 +72,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.firebase.FirestoreNarratorRepository
 import com.example.model.AiFeatureResult
+import com.example.model.CitationResult
 import com.example.model.Evaluation
 import com.example.model.EvaluationType
 import com.example.model.Language
 import com.example.model.Narrator
-import com.example.ui.components.EvaluationItemCard
-import com.example.ui.components.ExtractedGradingChipRow
-import com.example.ui.components.GradingSummaryCard
-import com.example.ui.components.OfflineTranslationPanel
-import com.example.ui.components.buildHighlightedArabicText
-import com.example.ui.components.detectVerbatimGradingBadges
-import com.example.ui.components.extractVerbatimGradingsLocal
+import com.example.ui.components.NarratorProfileComponent
 import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.VerifiedEmerald
@@ -106,6 +101,7 @@ enum class JarhFilterMode {
 fun JarhWaTadilDetailScreen(
   narratorId: String,
   fallbackNarrator: Narrator? = null,
+  relatedCitations: List<CitationResult> = emptyList(),
   language: Language = Language.ENGLISH,
   onBack: () -> Unit = {},
   onToggleBookmark: (String) -> Unit = {},
@@ -118,6 +114,7 @@ fun JarhWaTadilDetailScreen(
   onExplainPassage: (Evaluation) -> Unit = {},
   onStructuredEvidence: (Narrator) -> Unit = {},
   onOpenPdfViewer: (String, Int, Int) -> Unit = { _, _, _ -> },
+  onSearchRelatedCitations: ((String) -> Unit)? = null,
   onDismissAiResult: () -> Unit = {}
 ) {
   val context = LocalContext.current
@@ -126,7 +123,6 @@ fun JarhWaTadilDetailScreen(
   val narratorState by narratorFlow.collectAsState(initial = null)
   val resolvedNarrator = narratorState ?: fallbackNarrator
 
-  var activeFilter by remember { mutableStateOf(JarhFilterMode.ALL) }
   var isLoading by remember { mutableStateOf(fallbackNarrator == null) }
 
   LaunchedEffect(resolvedNarrator) {
@@ -205,213 +201,21 @@ fun JarhWaTadilDetailScreen(
 
       when {
         narrator != null -> {
-          val evaluations = narrator.evaluations
-          val praiseCount = evaluations.count { it.type == EvaluationType.PRAISE }
-          val criticismCount = evaluations.count { it.type == EvaluationType.CRITICISM }
-          val neutralCount = evaluations.count { it.type == EvaluationType.NEUTRAL }
-          val combinedVerbatimArabic = remember(narrator) {
-            buildString {
-              append(narrator.overallGradeArabic)
-              append(' ')
-              append(narrator.biographyArabic)
-              evaluations.forEach { ev ->
-                append(' ')
-                append(ev.statementArabic)
-              }
-            }
-          }
-          val verbatimBadges = remember(combinedVerbatimArabic) {
-            detectVerbatimGradingBadges(combinedVerbatimArabic)
-          }
-
-          val filteredEvaluations = remember(evaluations, activeFilter) {
-            when (activeFilter) {
-              JarhFilterMode.ALL -> evaluations
-              JarhFilterMode.TADIL_PRAISE -> evaluations.filter { it.type == EvaluationType.PRAISE }
-              JarhFilterMode.JARH_CRITICISM -> evaluations.filter { it.type == EvaluationType.CRITICISM }
-              JarhFilterMode.NEUTRAL_EXPLANATION -> evaluations.filter { it.type == EvaluationType.NEUTRAL }
-            }
-          }
-
-          LazyColumn(
-            modifier = Modifier
-              .fillMaxSize()
-              .padding(horizontal = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(16.dp),
-            contentPadding = PaddingValues(vertical = 16.dp)
-          ) {
-            // 1. Academic Prosopography & Identity Card
-            item {
-              AcademicIdentityCard(
-                narrator = narrator,
-                language = language
-              )
-            }
-
-            // 1b. Color-Coded Jarh wa Ta'dil Grading Summary Card
-            item {
-              GradingSummaryCard(
-                gradeArabic = narrator.overallGradeArabic,
-                gradeEnglish = narrator.overallGradeEnglish,
-                gradeRomanUrdu = narrator.overallGradeRomanUrdu,
-                evaluations = evaluations,
-                verbatimBadges = verbatimBadges,
-                language = language
-              )
-            }
-
-            // 1c. Primary Verbatim Arabic Biography with 100% Offline ML Kit Translation Panel
-            if (narrator.biographyArabic.isNotBlank()) {
-              item {
-                Card(
-                  modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag("jarh_detail_arabic_biography_card"),
-                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-                  shape = RoundedCornerShape(14.dp),
-                  border = CardDefaults.outlinedCardBorder()
-                ) {
-                  Column(
-                    modifier = Modifier
-                      .fillMaxWidth()
-                      .padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                  ) {
-                    Text(
-                      text = if (language == Language.ARABIC) {
-                        "الترجمة العربية الأصلية للراوي"
-                      } else {
-                        "Primary Verbatim Arabic Biography"
-                      },
-                      style = MaterialTheme.typography.labelMedium,
-                      fontWeight = FontWeight.Bold,
-                      color = VerifiedEmerald
-                    )
-                    val bioGradings = remember(narrator.biographyArabic) {
-                      extractVerbatimGradingsLocal(narrator.biographyArabic)
-                    }
-                    val highlightedBio = remember(narrator.biographyArabic, bioGradings) {
-                      buildHighlightedArabicText(narrator.biographyArabic, bioGradings)
-                    }
-                    ExtractedGradingChipRow(
-                      gradings = bioGradings,
-                      language = language
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f))
-                    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
-                      Text(
-                        text = highlightedBio,
-                        modifier = Modifier.fillMaxWidth(),
-                        style = MaterialTheme.typography.bodyLarge.copy(
-                          fontFamily = FontFamily.Serif,
-                          lineHeight = 30.sp
-                        ),
-                        color = MaterialTheme.colorScheme.onSurface
-                      )
-                    }
-                    OfflineTranslationPanel(
-                      sourceArabicText = narrator.biographyArabic,
-                      cardKey = "narrator_bio_${narrator.id}",
-                      language = language
-                    )
-                  }
-                }
-              }
-            }
-
-            // 2. Jarh wa Ta'dil Statistical Breakdown Grid
-            item {
-              JarhWaTadilStatsGrid(
-                totalCount = evaluations.size,
-                praiseCount = praiseCount,
-                criticismCount = criticismCount,
-                neutralCount = neutralCount,
-                language = language
-              )
-            }
-
-            // 3. Interactive Assessment Filter Tabs
-            item {
-              JarhFilterBar(
-                selectedMode = activeFilter,
-                onModeSelected = { activeFilter = it },
-                totalCount = evaluations.size,
-                praiseCount = praiseCount,
-                criticismCount = criticismCount,
-                neutralCount = neutralCount,
-                language = language
-              )
-            }
-
-            // 4. Divergence of Scholarly Opinions Notice (Methodological Invariant)
-            item {
-              ScholarlyMethodologyNoticeCard(language = language)
-            }
-
-            // 5. Section Header for Filtered Evaluations
-            item {
-              Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-              ) {
-                Text(
-                  text = when (activeFilter) {
-                    JarhFilterMode.ALL -> if (language == Language.ARABIC) "جميع أقوال الأئمة النقاد" else "All Scholarly Verdicts"
-                    JarhFilterMode.TADIL_PRAISE -> if (language == Language.ARABIC) "أقوال التعديل والتوثيق" else "Appraisal & Praise Statements"
-                    JarhFilterMode.JARH_CRITICISM -> if (language == Language.ARABIC) "أقوال الجرح والتضعيف" else "Criticism & Weakening Statements"
-                    JarhFilterMode.NEUTRAL_EXPLANATION -> if (language == Language.ARABIC) "أقوال التوقف والبيان" else "Neutral Explanatory Statements"
-                  },
-                  style = MaterialTheme.typography.titleMedium,
-                  fontWeight = FontWeight.Bold,
-                  color = MaterialTheme.colorScheme.onSurface
-                )
-
-                Text(
-                  text = "${filteredEvaluations.size} Sources",
-                  style = MaterialTheme.typography.labelMedium,
-                  color = ElegantGold,
-                  fontWeight = FontWeight.SemiBold
-                )
-              }
-            }
-
-            // 6. Evaluations Cards List
-            if (filteredEvaluations.isEmpty()) {
-              item {
-                Card(
-                  modifier = Modifier.fillMaxWidth(),
-                  colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                  Text(
-                    text = if (language == Language.ARABIC)
-                      "لا توجد أقوال مسجلة في هذا التصنيف لهذا الراوي."
-                    else
-                      "No scholarly statements recorded in this category for this narrator.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.padding(24.dp),
-                    textAlign = TextAlign.Center
-                  )
-                }
-              }
-            } else {
-              items(filteredEvaluations, key = { it.id }) { eval ->
-                EvaluationItemCard(
-                  evaluation = eval,
-                  language = language,
-                  onTranslateEnglish = onTranslateEnglish,
-                  onTranslateRomanUrdu = onTranslateRomanUrdu,
-                  onExplainPassage = onExplainPassage,
-                  onOpenPdfViewer = onOpenPdfViewer
-                )
-              }
-            }
-
-            item {
-              Spacer(modifier = Modifier.height(32.dp))
-            }
-          }
+          NarratorProfileComponent(
+            narrator = narrator,
+            language = language,
+            relatedCitations = relatedCitations,
+            isBookmarked = isBookmarked,
+            showBookmarkButton = false,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+            onToggleBookmark = { onToggleBookmark(narratorId) },
+            onTranslateEnglish = onTranslateEnglish,
+            onTranslateRomanUrdu = onTranslateRomanUrdu,
+            onExplainPassage = onExplainPassage,
+            onOpenPdfViewer = onOpenPdfViewer,
+            onSearchRelatedCitations = onSearchRelatedCitations
+          )
         }
 
         isLoading -> {

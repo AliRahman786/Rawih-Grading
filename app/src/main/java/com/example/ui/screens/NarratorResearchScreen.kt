@@ -106,6 +106,7 @@ import com.example.ui.components.ExtractedGradingChipRow
 import com.example.ui.components.GradeBadge
 import com.example.ui.components.GradingBadgePill
 import com.example.ui.components.GradingSummaryCard
+import com.example.ui.components.NarratorProfileComponent
 import com.example.ui.components.OfflineTranslationPanel
 import com.example.ui.components.buildHighlightedArabicText
 import com.example.ui.components.detectVerbatimGradingBadges
@@ -198,6 +199,7 @@ fun NarratorResearchScreen(
     JarhWaTadilDetailScreen(
       narratorId = phoneDetailNarratorId!!,
       fallbackNarrator = selectedNarrator,
+      relatedCitations = citationResults,
       language = language,
       isBookmarked = selectedNarrator?.isBookmarked ?: false,
       activeAiResult = activeAiResult,
@@ -210,6 +212,11 @@ fun NarratorResearchScreen(
       onExplainPassage = onExplainPassage,
       onStructuredEvidence = onStructuredEvidence,
       onOpenPdfViewer = onOpenPdfViewer,
+      onSearchRelatedCitations = { query ->
+        phoneDetailNarratorId = null
+        onSearchQueryChange(query)
+        onSearchSubmit(query)
+      },
       onDismissAiResult = onDismissAiResult
     )
     return
@@ -304,6 +311,7 @@ fun NarratorResearchScreen(
           selectedNarrator != null -> {
             NarratorDetailContent(
               narrator = selectedNarrator,
+              relatedCitations = citationResults,
               language = language,
               activeAiResult = activeAiResult,
               isAiLoading = isAiLoading,
@@ -314,6 +322,10 @@ fun NarratorResearchScreen(
               onExplainPassage = onExplainPassage,
               onStructuredEvidence = onStructuredEvidence,
               onOpenPdfViewer = onOpenPdfViewer,
+              onSearchRelatedCitations = { query ->
+                onSearchQueryChange(query)
+                onSearchSubmit(query)
+              },
               onDismissAiResult = onDismissAiResult
             )
           }
@@ -1544,6 +1556,7 @@ fun NarratorListItem(
 fun NarratorDetailContent(
   narrator: Narrator,
   language: Language,
+  relatedCitations: List<CitationResult> = emptyList(),
   activeAiResult: AiFeatureResult? = null,
   isAiLoading: Boolean = false,
   aiErrorMessage: String? = null,
@@ -1553,285 +1566,83 @@ fun NarratorDetailContent(
   onExplainPassage: (Evaluation) -> Unit = {},
   onStructuredEvidence: (Narrator) -> Unit = {},
   onOpenPdfViewer: (String, Int, Int) -> Unit = { _, _, _ -> },
+  onSearchRelatedCitations: ((String) -> Unit)? = null,
   onDismissAiResult: () -> Unit = {}
 ) {
-  val verbatimBadges = remember(narrator) {
-    detectVerbatimGradingBadges(
-      "${narrator.overallGradeArabic} ${narrator.biographyArabic} " +
-        narrator.evaluations.joinToString(" ") { it.statementArabic }
-    )
-  }
-
-  LazyColumn(
-    modifier = Modifier
-      .fillMaxSize()
-      .padding(16.dp),
-    verticalArrangement = Arrangement.spacedBy(16.dp)
-  ) {
-    if (aiErrorMessage != null) {
-      item {
-        Card(
-          modifier = Modifier.fillMaxWidth(),
-          colors = CardDefaults.cardColors(containerColor = CriticismCrimson.copy(alpha = 0.15f)),
-          border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(CriticismCrimson))
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Text(
-              text = aiErrorMessage,
-              style = MaterialTheme.typography.bodySmall,
-              color = CriticismCrimson,
-              modifier = Modifier.weight(1f)
-            )
-            IconButton(onClick = onDismissAiResult, modifier = Modifier.size(48.dp)) {
-              Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = CriticismCrimson)
-            }
-          }
-        }
-      }
-    }
-
-    if (isAiLoading) {
-      item {
-        Card(
-          modifier = Modifier.fillMaxWidth(),
-          colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-        ) {
-          Row(
-            modifier = Modifier
-              .fillMaxWidth()
-              .padding(14.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            CircularProgressIndicator(modifier = Modifier.size(20.dp), color = ElegantGold, strokeWidth = 2.dp)
-            Text(
-              text = "Consulting Gemini AI with verified physical excerpts...",
-              style = MaterialTheme.typography.bodySmall,
-              color = ElegantGold
-            )
-          }
-        }
-      }
-    }
-
-    if (activeAiResult != null) {
-      item {
-        AiResultDisplayCard(
-          result = activeAiResult,
-          onDismiss = onDismissAiResult
-        )
-      }
-    }
-
-    item {
-      Card(
-        modifier = Modifier
-          .fillMaxWidth()
-          .testTag("narrator_academic_header"),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(14.dp),
-        border = CardDefaults.outlinedCardBorder()
-      ) {
-        Column(
-          modifier = Modifier
-            .fillMaxWidth()
-            .padding(18.dp),
-          verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-          Row(
+  NarratorProfileComponent(
+    narrator = narrator,
+    language = language,
+    relatedCitations = relatedCitations,
+    isBookmarked = narrator.isBookmarked,
+    showBookmarkButton = true,
+    modifier = Modifier.fillMaxSize(),
+    headerExtraContent = {
+      if (aiErrorMessage != null) {
+        item(key = "ai_error_banner") {
+          Card(
             modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.Top
+            colors = CardDefaults.cardColors(containerColor = CriticismCrimson.copy(alpha = 0.15f)),
+            border = CardDefaults.outlinedCardBorder().copy(brush = SolidColor(CriticismCrimson))
           ) {
-            Column(modifier = Modifier.weight(1f)) {
-              Text(
-                text = "CANONICAL NARRATOR RECORD",
-                style = MaterialTheme.typography.labelSmall,
-                color = ElegantGold,
-                fontWeight = FontWeight.Bold
-              )
-              Text(
-                text = narrator.canonicalName,
-                style = MaterialTheme.typography.headlineSmall,
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-              )
-            }
-
-            IconButton(onClick = onToggleBookmark, modifier = Modifier.size(48.dp)) {
-              Icon(
-                imageVector = if (narrator.isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-                contentDescription = "Bookmark",
-                tint = if (narrator.isBookmarked) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant
-              )
-            }
-          }
-
-          Box(
-            modifier = Modifier
-              .fillMaxWidth()
-              .clip(RoundedCornerShape(8.dp))
-              .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
-              .padding(12.dp)
-          ) {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-              Text(
-                text = "الاسم الكامل والرسم العربي المعتمد:",
-                style = MaterialTheme.typography.labelSmall,
-                color = ElegantGold,
-                fontWeight = FontWeight.Bold
-              )
-              Text(
-                text = narrator.nameArabic,
-                style = MaterialTheme.typography.titleLarge.copy(
-                  fontFamily = FontFamily.Serif,
-                  lineHeight = 32.sp
-                ),
-                fontWeight = FontWeight.Bold,
-                color = MaterialTheme.colorScheme.onSurface
-              )
-            }
-          }
-
-          Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-            verticalAlignment = Alignment.CenterVertically
-          ) {
-            Box(
+            Row(
               modifier = Modifier
-                .clip(RoundedCornerShape(4.dp))
-                .background(ElegantGold.copy(alpha = 0.15f))
-                .padding(horizontal = 8.dp, vertical = 4.dp)
+                .fillMaxWidth()
+                .padding(12.dp),
+              horizontalArrangement = Arrangement.SpaceBetween,
+              verticalAlignment = Alignment.CenterVertically
             ) {
               Text(
-                text = if (language == Language.ARABIC) narrator.generationArabic else narrator.generation,
-                style = MaterialTheme.typography.labelSmall,
-                fontWeight = FontWeight.Bold,
-                color = ElegantGold
+                text = aiErrorMessage,
+                style = MaterialTheme.typography.bodySmall,
+                color = CriticismCrimson,
+                modifier = Modifier.weight(1f)
               )
-            }
-
-            narrator.deathYearHijri?.let { death ->
-              Box(
-                modifier = Modifier
-                  .clip(RoundedCornerShape(4.dp))
-                  .background(MaterialTheme.colorScheme.surfaceVariant)
-                  .padding(horizontal = 8.dp, vertical = 4.dp)
-              ) {
-                Text(
-                  text = if (language == Language.ARABIC) "توفي سنة $death هـ" else "Died $death AH",
-                  style = MaterialTheme.typography.labelSmall,
-                  color = MaterialTheme.colorScheme.onSurface
-                )
+              IconButton(onClick = onDismissAiResult, modifier = Modifier.size(48.dp)) {
+                Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = CriticismCrimson)
               }
             }
           }
         }
       }
-    }
 
-    item {
-      GradingSummaryCard(
-        gradeArabic = narrator.overallGradeArabic,
-        gradeEnglish = narrator.overallGradeEnglish,
-        gradeRomanUrdu = narrator.overallGradeRomanUrdu,
-        evaluations = narrator.evaluations,
-        verbatimBadges = verbatimBadges,
-        language = language
-      )
-    }
-
-    item {
-      Card(
-        modifier = Modifier.fillMaxWidth(),
-        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
-        shape = RoundedCornerShape(12.dp),
-        border = CardDefaults.outlinedCardBorder()
-      ) {
-        Column(
-          modifier = Modifier.padding(16.dp),
-          verticalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-          Text(
-            text = if (language == Language.ARABIC) "نبذة عن الراوي وتوثيقه التاريخي" else "Academic Biographical Synopsis",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = ElegantGold
-          )
-          Text(
-            text = when (language) {
-              Language.ARABIC -> narrator.biographyArabic
-              Language.ROMAN_URDU -> narrator.biographyRomanUrdu
-              Language.ENGLISH -> narrator.biographyEnglish
-            },
-            style = MaterialTheme.typography.bodyMedium,
-            color = MaterialTheme.colorScheme.onSurface
-          )
-          if (narrator.biographyArabic.isNotBlank()) {
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f))
-            OfflineTranslationPanel(
-              sourceArabicText = narrator.biographyArabic,
-              cardKey = "narrator_research_bio_${narrator.id}",
-              language = language
-            )
+      if (isAiLoading) {
+        item(key = "ai_loading_banner") {
+          Card(
+            modifier = Modifier.fillMaxWidth(),
+            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+          ) {
+            Row(
+              modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+              horizontalArrangement = Arrangement.spacedBy(12.dp),
+              verticalAlignment = Alignment.CenterVertically
+            ) {
+              CircularProgressIndicator(modifier = Modifier.size(20.dp), color = ElegantGold, strokeWidth = 2.dp)
+              Text(
+                text = "Consulting Gemini AI with verified physical excerpts...",
+                style = MaterialTheme.typography.bodySmall,
+                color = ElegantGold
+              )
+            }
           }
         }
       }
-    }
 
-    item {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        Text(
-          text = AppStrings.scholarlyEvaluationsTitle(language),
-          style = MaterialTheme.typography.titleMedium,
-          fontWeight = FontWeight.Bold,
-          color = MaterialTheme.colorScheme.onSurface
-        )
-
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-          Icon(
-            Icons.Default.CheckCircle,
-            contentDescription = null,
-            tint = VerifiedEmerald,
-            modifier = Modifier.size(16.dp)
-          )
-          Text(
-            text = "${narrator.evaluations.size} Sources",
-            style = MaterialTheme.typography.labelSmall,
-            color = VerifiedEmerald,
-            fontWeight = FontWeight.Bold
+      if (activeAiResult != null) {
+        item(key = "ai_result_card") {
+          AiResultDisplayCard(
+            result = activeAiResult,
+            onDismiss = onDismissAiResult
           )
         }
       }
-    }
-
-    items(narrator.evaluations, key = { it.id }) { evaluation ->
-      EvaluationItemCard(
-        evaluation = evaluation,
-        language = language,
-        onTranslateEnglish = onTranslateEnglish,
-        onTranslateRomanUrdu = onTranslateRomanUrdu,
-        onExplainPassage = onExplainPassage,
-        onOpenPdfViewer = onOpenPdfViewer
-      )
-    }
-
-    item {
-      Spacer(modifier = Modifier.height(32.dp))
-    }
-  }
+    },
+    onToggleBookmark = onToggleBookmark,
+    onTranslateEnglish = onTranslateEnglish,
+    onTranslateRomanUrdu = onTranslateRomanUrdu,
+    onExplainPassage = onExplainPassage,
+    onOpenPdfViewer = onOpenPdfViewer,
+    onSearchRelatedCitations = onSearchRelatedCitations
+  )
 }

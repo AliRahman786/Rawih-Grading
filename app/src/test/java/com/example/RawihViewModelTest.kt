@@ -384,13 +384,19 @@ class RawihViewModelTest {
     val thiqahBadges = com.example.ui.components.detectVerbatimGradingBadges(
       "مالك بن أنس: إمام دار الهجرة ثقة ثبت حجة"
     )
-    assertTrue(thiqahBadges.any { it.labelEnglish == "Thiqah Thabt" })
+    assertTrue(
+      "Expected longest-match Thiqah Thabt Hujjah badge, got: ${thiqahBadges.map { it.labelEnglish }}",
+      thiqahBadges.any { it.labelEnglish == "Thiqah Thabt Hujjah" }
+    )
     assertEquals(com.example.ui.components.GradingBadgeSeverity.HIGH_TRUST, thiqahBadges.first().severity)
 
     val daifBadges = com.example.ui.components.detectVerbatimGradingBadges(
       "قال النسائي: ضعيف الحديث متروك"
     )
-    assertTrue(daifBadges.any { it.labelEnglish == "Da'if" })
+    assertTrue(
+      "Expected longest-match Da'if al-Hadith badge, got: ${daifBadges.map { it.labelEnglish }}",
+      daifBadges.any { it.labelEnglish == "Da'if al-Hadith" }
+    )
     assertTrue(daifBadges.any { it.labelEnglish == "Matruk" })
 
     val neutralBadges = com.example.ui.components.detectVerbatimGradingBadges(

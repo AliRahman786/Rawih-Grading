@@ -128,6 +128,22 @@ data class CitationResolution(
   val viewUrl: String? = null
 )
 
+data class RelatedHadithEntry(
+  val id: String,
+  val collectionArabic: String,
+  val collectionEnglish: String,
+  val hadithNumber: String = "",
+  val bookChapter: String = "",
+  val chainRole: String = "",
+  val matnArabic: String,
+  val matnTranslation: String = "",
+  val gradeLabel: String = "",
+  val volume: String = "",
+  val page: String = "",
+  val sourceCitationId: Long? = null,
+  val driveUrl: String? = null
+)
+
 data class Narrator(
   val id: String,
   val nameArabic: String,
@@ -148,7 +164,8 @@ data class Narrator(
   val biographyArabic: String,
   val biographyRomanUrdu: String,
   val evaluations: List<Evaluation>,
-  val isBookmarked: Boolean = false
+  val isBookmarked: Boolean = false,
+  val relatedHadithEntries: List<RelatedHadithEntry> = emptyList()
 )
 
 data class IslamicBook(

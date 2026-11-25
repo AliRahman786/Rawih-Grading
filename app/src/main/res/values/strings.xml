@@ -23,4 +23,27 @@
     <string name="pdf_viewer_zoom_reset">Reset Zoom</string>
     <string name="pdf_viewer_retry">Retry Download</string>
     <string name="pdf_viewer_open_original">Open Facsimile PDF</string>
+    <string name="narrator_profile_canonical_badge">CANONICAL RIJAL DOSSIER</string>
+    <string name="narrator_profile_canonical_badge_ar">ملف ترجمة الراوي الموثق</string>
+    <string name="narrator_profile_biographical_section">Biographical Profile</string>
+    <string name="narrator_profile_biographical_section_ar">البيانات التراجمية والنسب</string>
+    <string name="narrator_profile_teachers">Verified Teachers (Shuyukh)</string>
+    <string name="narrator_profile_teachers_ar">شيوخه الذين روى عنهم</string>
+    <string name="narrator_profile_students">Verified Students (Talamidh)</string>
+    <string name="narrator_profile_students_ar">تلاميذه الذين رووا عنه</string>
+    <string name="narrator_profile_alt_names">Known Aliases</string>
+    <string name="narrator_profile_alt_names_ar">الأسماء والألقاب البديلة</string>
+    <string name="narrator_profile_jarh_status">Jarh wa Ta\'dil Status</string>
+    <string name="narrator_profile_jarh_status_ar">حالة الجرح والتعديل</string>
+    <string name="narrator_profile_related_hadith">Related Hadith &amp; Attested Entries</string>
+    <string name="narrator_profile_related_hadith_ar">المرويات والأسانيد والمداخل المرتبطة</string>
+    <string name="narrator_profile_no_hadith_title">No Linked Hadith Entries Yet</string>
+    <string name="narrator_profile_no_hadith_title_ar">لا توجد مرويات مرتبطة مسجلة بعد</string>
+    <string name="narrator_profile_no_hadith_body">Verified hadith chains and classical source excerpts for this narrator appear here when indexed from your library.</string>
+    <string name="narrator_profile_no_hadith_body_ar">تظهر هنا المرويات والأسانيد الموثقة لهذا الراوي عند فهرستها من مكتبة المصادر.</string>
+    <string name="narrator_profile_search_citations">Search Indexed Citations</string>
+    <string name="narrator_profile_search_citations_ar">بحث في المصادر المفهرسة</string>
+    <string name="narrator_profile_bookmark_cd">Toggle narrator bookmark</string>
+    <string name="narrator_profile_expand_hadith_cd">Toggle hadith entry details</string>
+    <string name="narrator_profile_open_source_cd">Open original source document</string>
 </resources>
