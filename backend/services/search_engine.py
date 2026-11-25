@@ -115,10 +115,14 @@ matched_refs AS (
             WHEN r.heading_norm = %(q_norm)s
               OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
               OR COALESCE(a.alias_weight, 0.0) >= 9.0
-              OR r.heading_norm ~ %(exact_regex)s
+              OR (
+                  r.heading_norm ~ %(exact_regex)s
+                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+              )
               OR (
                   %(has_patronymic_compound)s
                   AND r.heading_norm ~ %(patronymic_regex)s
+                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
                   AND NOT EXISTS (
                       SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
                       WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
@@ -136,12 +140,15 @@ matched_refs AS (
             END,
             COALESCE(a.alias_weight, 0.0),
             CASE
-                WHEN r.heading_norm ~ %(exact_regex)s THEN 8.5
+                WHEN r.heading_norm ~ %(exact_regex)s
+                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+                THEN 8.5
                 ELSE 0.0
             END,
             CASE
                 WHEN %(has_patronymic_compound)s
                   AND r.heading_norm ~ %(patronymic_regex)s
+                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
                   AND NOT EXISTS (
                       SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
                       WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
@@ -150,7 +157,7 @@ matched_refs AS (
                 ELSE 0.0
             END,
             CASE
-                WHEN r.body_norm ~ %(exact_regex)s THEN 2.0
+                WHEN r.body_norm ~ %(exact_regex)s OR r.heading_norm ~ %(exact_regex)s THEN 2.0
                 ELSE 0.0
             END
         ) AS match_score
@@ -225,10 +232,14 @@ WITH matched_refs AS (
         CASE
             WHEN r.heading_norm = %(q_norm)s
               OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
-              OR r.heading_norm ~ %(exact_regex)s
+              OR (
+                  r.heading_norm ~ %(exact_regex)s
+                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+              )
               OR (
                   %(has_patronymic_compound)s
                   AND r.heading_norm ~ %(patronymic_regex)s
+                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
                   AND NOT EXISTS (
                       SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
                       WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
@@ -245,12 +256,15 @@ WITH matched_refs AS (
                 ELSE 0.0
             END,
             CASE
-                WHEN r.heading_norm ~ %(exact_regex)s THEN 8.5
+                WHEN r.heading_norm ~ %(exact_regex)s
+                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+                THEN 8.5
                 ELSE 0.0
             END,
             CASE
                 WHEN %(has_patronymic_compound)s
                   AND r.heading_norm ~ %(patronymic_regex)s
+                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
                   AND NOT EXISTS (
                       SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
                       WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
@@ -259,7 +273,7 @@ WITH matched_refs AS (
                 ELSE 0.0
             END,
             CASE
-                WHEN r.body_norm ~ %(exact_regex)s THEN 2.0
+                WHEN r.body_norm ~ %(exact_regex)s OR r.heading_norm ~ %(exact_regex)s THEN 2.0
                 ELSE 0.0
             END
         ) AS match_score
@@ -322,6 +336,8 @@ ORDER BY book_title;
 """
 
 _LEADING_ENTRY_NUM_RE = re.compile(r"^\s*[\(\[]?[0-9\u0660-\u0669]+[\)\]]?\s*[-–—:\.\)]*\s*")
+# Narration-chain prefixes indicating a fallback line is quoting/mentioning another narrator rather than a biography header
+_NARRATION_MENTION_PREFIX_RE = re.compile(r"^(?:روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)")
 # Patronymic / kunyah grammatical connectors whose case varies in Arabic (أبو/أبي/أبا, بن/ابن)
 _ARABIC_CONNECTOR_TOKENS = {"بن", "ابن", "بنت", "ابو", "ابي", "ابا", "عن", "من", "في"}
 
@@ -791,13 +807,16 @@ class DeterministicRijalSearchEngine:
             nid_int = int(nid) if nid is not None else None
             nid_key = str(nid) if nid is not None else None
 
+            is_narration_line = bool(_NARRATION_MENTION_PREFIX_RE.match(stripped_h))
             exact_score = 10.0 if (h_norm == q_norm or stripped_h == q_norm) else 0.0
             alias_score = alias_weights.get(nid_key, 0.0) if nid_key is not None else 0.0
-            heading_exact_score = 8.5 if (compiled_exact and compiled_exact.search(h_norm)) else 0.0
+            heading_exact_hit = bool(compiled_exact and compiled_exact.search(h_norm))
+            heading_exact_score = 8.5 if (heading_exact_hit and not is_narration_line) else 0.0
 
             patronymic_compound_score = 0.0
             if (
-                has_patronymic_compound
+                not is_narration_line
+                and has_patronymic_compound
                 and compiled_patronymic is not None
                 and compiled_patronymic.search(h_norm)
                 and all(rx.search(combined_norm) for rx in compiled_extras)
@@ -810,7 +829,7 @@ class DeterministicRijalSearchEngine:
                 or heading_exact_score > 0.0
                 or patronymic_compound_score > 0.0
             )
-            body_exact_score = 2.0 if (compiled_exact and compiled_exact.search(b_norm)) else 0.0
+            body_exact_score = 2.0 if ((compiled_exact and compiled_exact.search(b_norm)) or (heading_exact_hit and is_narration_line)) else 0.0
 
             final_score = round(
                 max(exact_score, alias_score, heading_exact_score, patronymic_compound_score, body_exact_score),

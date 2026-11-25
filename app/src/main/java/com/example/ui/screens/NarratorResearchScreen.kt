@@ -36,10 +36,12 @@ import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.OfflineBolt
 import androidx.compose.material.icons.filled.PersonSearch
@@ -77,15 +79,18 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -93,6 +98,8 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import com.example.model.AiFeatureResult
 import com.example.model.CitationResult
 import com.example.model.CitationSearchSummary
@@ -141,6 +148,18 @@ private fun formatProvenanceHeader(citation: CitationResult): String {
     parts.add("#$entry")
   }
   return "[${parts.joinToString(" • ")}]"
+}
+
+fun formatCitationForCopy(citation: CitationResult): String {
+  return buildString {
+    appendLine(formatProvenanceHeader(citation))
+    if (citation.headingDisplay.isNotBlank()) {
+      appendLine(citation.headingDisplay.trim())
+    }
+    if (citation.bodyDisplay.isNotBlank()) {
+      append(citation.bodyDisplay.trim())
+    }
+  }.trim()
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1092,6 +1111,9 @@ fun CitationResultCard(
   onClick: () -> Unit
 ) {
   val context = LocalContext.current
+  val clipboardManager = LocalClipboardManager.current
+  val copyScope = rememberCoroutineScope()
+  var isCopied by remember(citation.id) { mutableStateOf(false) }
   val provenance = remember(citation) { formatProvenanceHeader(citation) }
   val gradings = remember(citation.id, citation.extractedGradings, citation.bodyDisplay) {
     citation.extractedGradings.ifEmpty { extractVerbatimGradingsLocal(citation.bodyDisplay) }
@@ -1213,7 +1235,7 @@ fun CitationResultCard(
         )
       }
 
-      // Footer Actions: View Full Biography + Open Drive Source
+      // Footer Actions: View Full Biography + Copy + Open Drive Source
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -1226,27 +1248,69 @@ fun CitationResultCard(
           modifier = Modifier.weight(1f)
         )
 
-        if (hasValidDriveUrl) {
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
           OutlinedButton(
-            onClick = { openValidatedExternalUrl(context, citation.driveUrl) },
+            onClick = {
+              clipboardManager.setText(AnnotatedString(formatCitationForCopy(citation)))
+              isCopied = true
+              copyScope.launch {
+                delay(2000)
+                isCopied = false
+              }
+            },
             modifier = Modifier
               .heightIn(min = 48.dp)
-              .testTag("citation_drive_btn_${citation.id}"),
-            border = BorderStroke(1.dp, ElegantGold.copy(alpha = 0.6f))
+              .testTag("citation_copy_btn_${citation.id}"),
+            border = BorderStroke(
+              1.dp,
+              if (isCopied) VerifiedEmerald.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+            )
           ) {
             Icon(
-              Icons.AutoMirrored.Filled.OpenInNew,
-              contentDescription = "Open Drive Source",
-              tint = ElegantGold,
+              imageVector = if (isCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+              contentDescription = if (language == Language.ARABIC) "نسخ النص مع المرجع" else "Copy citation with reference",
+              tint = if (isCopied) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
               modifier = Modifier.size(16.dp)
             )
             Spacer(modifier = Modifier.width(6.dp))
             Text(
-              text = if (language == Language.ARABIC) "فتح المصدر" else "Open Drive Source",
+              text = when {
+                isCopied && language == Language.ARABIC -> "تم النسخ"
+                isCopied -> "Copied"
+                language == Language.ARABIC -> "نسخ"
+                else -> "Copy"
+              },
               style = MaterialTheme.typography.labelSmall,
-              color = ElegantGold,
+              color = if (isCopied) VerifiedEmerald else MaterialTheme.colorScheme.onSurface,
               fontWeight = FontWeight.Bold
             )
+          }
+
+          if (hasValidDriveUrl) {
+            OutlinedButton(
+              onClick = { openValidatedExternalUrl(context, citation.driveUrl) },
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("citation_drive_btn_${citation.id}"),
+              border = BorderStroke(1.dp, ElegantGold.copy(alpha = 0.6f))
+            ) {
+              Icon(
+                Icons.AutoMirrored.Filled.OpenInNew,
+                contentDescription = "Open Drive Source",
+                tint = ElegantGold,
+                modifier = Modifier.size(16.dp)
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = if (language == Language.ARABIC) "فتح المصدر" else "Open Drive Source",
+                style = MaterialTheme.typography.labelSmall,
+                color = ElegantGold,
+                fontWeight = FontWeight.Bold
+              )
+            }
           }
         }
       }
@@ -1307,6 +1371,9 @@ fun CitationDetailContent(
   modifier: Modifier = Modifier
 ) {
   val context = LocalContext.current
+  val clipboardManager = LocalClipboardManager.current
+  val copyScope = rememberCoroutineScope()
+  var isDetailCopied by remember(citation.id) { mutableStateOf(false) }
   val provenance = remember(citation) { formatProvenanceHeader(citation) }
   val gradings = remember(citation.id, citation.extractedGradings, citation.bodyDisplay) {
     citation.extractedGradings.ifEmpty { extractVerbatimGradingsLocal(citation.bodyDisplay) }
@@ -1342,12 +1409,55 @@ fun CitationDetailContent(
             .padding(16.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-          Text(
-            text = provenance,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.Bold,
-            color = ElegantGold
-          )
+          Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+          ) {
+            Text(
+              text = provenance,
+              style = MaterialTheme.typography.labelMedium,
+              fontWeight = FontWeight.Bold,
+              color = ElegantGold,
+              modifier = Modifier.weight(1f)
+            )
+            OutlinedButton(
+              onClick = {
+                clipboardManager.setText(AnnotatedString(formatCitationForCopy(citation)))
+                isDetailCopied = true
+                copyScope.launch {
+                  delay(2000)
+                  isDetailCopied = false
+                }
+              },
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("citation_detail_copy_btn"),
+              border = BorderStroke(
+                1.dp,
+                if (isDetailCopied) VerifiedEmerald.copy(alpha = 0.65f) else ElegantGold.copy(alpha = 0.55f)
+              )
+            ) {
+              Icon(
+                imageVector = if (isDetailCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                contentDescription = if (language == Language.ARABIC) "نسخ النص مع المرجع" else "Copy citation with reference",
+                tint = if (isDetailCopied) VerifiedEmerald else ElegantGold,
+                modifier = Modifier.size(16.dp)
+              )
+              Spacer(modifier = Modifier.width(6.dp))
+              Text(
+                text = when {
+                  isDetailCopied && language == Language.ARABIC -> "تم النسخ"
+                  isDetailCopied -> "Copied"
+                  language == Language.ARABIC -> "نسخ"
+                  else -> "Copy"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                color = if (isDetailCopied) VerifiedEmerald else ElegantGold,
+                fontWeight = FontWeight.Bold
+              )
+            }
+          }
           if (!citation.edition.isNullOrBlank()) {
             Text(
               text = "Edition: ${citation.edition}",

@@ -612,13 +612,23 @@ class MainViewModel : ViewModel() {
     _uiState.update { it.copy(selectedNarratorId = narratorId) }
   }
 
-  fun toggleBookmark(narratorId: String) {
-    RawihRepository.toggleBookmark(narratorId)
+  fun toggleBookmark(narratorId: String): Boolean {
+    val nowBookmarked = RawihRepository.toggleBookmark(narratorId)
     viewModelScope.launch {
       if (_uiState.value.userProfile?.isLoggedIn == true) {
-        RawihRepository.toggleBookmarkApi(narratorId)
+        RawihRepository.toggleBookmarkApi(narratorId, willBeBookmarked = nowBookmarked)
       }
     }
+    return nowBookmarked
+  }
+
+  fun syncFirestoreFavorites(favorites: List<com.example.data.firebase.FavoriteNarratorRecord>) {
+    RawihRepository.syncFirestoreFavorites(favorites)
+  }
+
+  fun findNarratorById(narratorId: String): Narrator? {
+    return _uiState.value.allNarrators.find { it.id == narratorId }
+      ?: RawihRepository.getNarratorById(narratorId)
   }
 
   fun clearSearchHistory() {

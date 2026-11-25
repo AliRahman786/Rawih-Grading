@@ -87,7 +87,7 @@ test("Authenticated user cannot read or overwrite another user's profile", async
 
 test("Shadow update with unauthorized extra field is rejected", async () => {
   const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
-  const now = new Date();
+  const now = new Date(Date.now() - 1000);
   await assertFails(
     aliceDb.collection("users").doc(ALICE_UID).set({
       userId: ALICE_UID,
@@ -95,6 +95,72 @@ test("Shadow update with unauthorized extra field is rejected", async () => {
       preferredLanguage: "en",
       isAdmin: true,
       createdAt: now,
+      updatedAt: now,
+    })
+  );
+});
+
+test("Authenticated user can save, list, and delete their own Favorite narrator", async () => {
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  const now = new Date(Date.now() - 1000);
+  const favRef = aliceDb.collection("users").doc(ALICE_UID).collection("favorites").doc("narrator_malik");
+
+  await assertSucceeds(
+    favRef.set({
+      userId: ALICE_UID,
+      narratorId: "narrator_malik",
+      nameArabic: "مالك بن أنس",
+      canonicalName: "Imam Malik ibn Anas",
+      kunya: "أبو عبد الله",
+      generation: "Tabi' al-Tabi'in",
+      overallGradeArabic: "ثقة ثبت حجة",
+      overallGradeEnglish: "Thiqah Thabt Hujjah",
+      deathYearHijri: 179,
+      savedAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(favRef.get());
+  await assertSucceeds(aliceDb.collection("users").doc(ALICE_UID).collection("favorites").get());
+  await assertSucceeds(favRef.delete());
+});
+
+test("Unauthenticated and cross-user access to /users/{uid}/favorites is denied", async () => {
+  const now = new Date(Date.now() - 1000);
+  await testEnv.withSecurityRulesDisabled(async (ctx) => {
+    await ctx.firestore()
+      .collection("users").doc(BOB_UID)
+      .collection("favorites").doc("narrator_malik")
+      .set({
+        userId: BOB_UID,
+        narratorId: "narrator_malik",
+        nameArabic: "مالك بن أنس",
+        canonicalName: "Imam Malik",
+        savedAt: now,
+        updatedAt: now,
+      });
+  });
+
+  const unauthDb = testEnv.unauthenticatedContext().firestore();
+  await assertFails(
+    unauthDb.collection("users").doc(BOB_UID).collection("favorites").doc("narrator_malik").get()
+  );
+
+  const aliceDb = testEnv.authenticatedContext(ALICE_UID).firestore();
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("favorites").doc("narrator_malik").get()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(BOB_UID).collection("favorites").doc("narrator_malik").delete()
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("favorites").doc("narrator_malik").set({
+      userId: ALICE_UID,
+      narratorId: "narrator_malik",
+      nameArabic: "مالك بن أنس",
+      canonicalName: "Imam Malik",
+      savedAt: new Date(Date.now() + 60000),
       updatedAt: now,
     })
   );

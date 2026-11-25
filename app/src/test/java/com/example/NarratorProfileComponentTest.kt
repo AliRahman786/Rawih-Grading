@@ -1,15 +1,22 @@
 package com.example
 
+import com.example.data.firebase.UserSyncRepository
 import com.example.model.CitationResult
 import com.example.model.Evaluation
 import com.example.model.EvaluationType
 import com.example.model.ExtractedGrading
+import com.example.model.Language
 import com.example.model.Narrator
 import com.example.model.RelatedHadithEntry
 import com.example.ui.components.GradingBadgeSeverity
 import com.example.ui.components.computeJarhWaTadilStatusSummary
 import com.example.ui.components.deriveRelatedHadithEntries
+import com.example.ui.components.formatEvaluationForCopy
+import com.example.ui.components.formatHadithEntryForCopy
+import com.example.ui.components.formatNarratorProfileForCopy
+import com.example.ui.screens.formatCitationForCopy
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -145,9 +152,151 @@ class NarratorProfileComponentTest {
   }
 
   @Test
+  fun testDeriveRelatedHadithEntries_strictWordBoundaryRejectsPartialFalseMatchesAndMissingProvenance() {
+    val aliNarrator = sampleNarrator().copy(
+      id = "narrator_ali",
+      nameArabic = "علي",
+      nameEnglish = "Ali",
+      canonicalName = "Ali",
+      alternativeNames = emptyList()
+    )
+
+    val citations = listOf(
+      // Substring false-positive: "عليه" and "يعلى" MUST NOT match "علي"
+      CitationResult(
+        id = 10L,
+        bookTitle = "التاريخ الكبير",
+        volume = "2",
+        page = "44",
+        headingDisplay = "يعلى بن عبيد",
+        bodyDisplay = "أثنى عليه أحمد بن حنبل وقال ثقة."
+      ),
+      // Missing provenance (blank page) MUST be rejected
+      CitationResult(
+        id = 11L,
+        bookTitle = "التاريخ الكبير",
+        volume = "2",
+        page = "",
+        headingDisplay = "علي",
+        bodyDisplay = "روى عن علي حديثا."
+      ),
+      // Exact standalone word-boundary match with full provenance MUST be accepted
+      CitationResult(
+        id = 12L,
+        bookTitle = "التاريخ الكبير",
+        volume = "6",
+        page = "260",
+        entryNo = "2340",
+        headingDisplay = "2340 - علي بن أبي طالب",
+        bodyDisplay = "روى عنه جماعة من الصحابة.",
+        matchScope = "primary_biography",
+        matchScore = 10.0
+      )
+    )
+
+    val derived = deriveRelatedHadithEntries(aliNarrator, citations)
+    assertEquals(1, derived.size)
+    assertEquals("citation_12", derived[0].id)
+  }
+
+  @Test
+  fun testDeriveRelatedHadithEntries_handlesKunyahInflectionAndPrioritizesPrimaryBiography() {
+    val abuHurayrah = sampleNarrator().copy(
+      id = "narrator_abu_hurayrah",
+      nameArabic = "أبو هريرة",
+      nameEnglish = "Abu Hurayrah",
+      canonicalName = "Abu Hurayrah",
+      alternativeNames = emptyList()
+    )
+
+    val citations = listOf(
+      CitationResult(
+        id = 50L,
+        bookTitle = "تهذيب الكمال",
+        volume = "10",
+        page = "88",
+        headingDisplay = "سعيد بن المسيب",
+        bodyDisplay = "روى عن أبي هريرة فأكثر.",
+        matchScope = "scholarly_mention",
+        matchScore = 2.0
+      ),
+      CitationResult(
+        id = 51L,
+        bookTitle = "تهذيب الكمال",
+        volume = "34",
+        page = "366",
+        entryNo = "7698",
+        headingDisplay = "7698 - أبو هريرة الدوسي",
+        bodyDisplay = "حافظ الصحابة رضي الله عنه.",
+        matchScope = "primary_biography",
+        matchScore = 10.0
+      )
+    )
+
+    val derived = deriveRelatedHadithEntries(abuHurayrah, citations)
+    assertEquals(2, derived.size)
+    // Primary biography must sort ahead of scholarly mention
+    assertEquals("citation_51", derived[0].id)
+    assertEquals("citation_50", derived[1].id)
+  }
+
+  @Test
   fun testDeriveRelatedHadithEntries_zeroHallucinationWhenNoEntriesExist() {
     val narrator = sampleNarrator(relatedHadithEntries = emptyList())
     val derived = deriveRelatedHadithEntries(narrator, emptyList())
     assertTrue("No hadith entries may be fabricated when unattested", derived.isEmpty())
+  }
+
+  @Test
+  fun testCopyFormattersIncludeExactBibliographicReferences() {
+    val entry = RelatedHadithEntry(
+      id = "hadith_1",
+      collectionArabic = "صحيح البخاري",
+      collectionEnglish = "Sahih al-Bukhari",
+      hadithNumber = "1",
+      bookChapter = "كتاب بدء الوحي",
+      matnArabic = "إنما الأعمال بالنيات",
+      gradeLabel = "ثقة ثبت حجة",
+      volume = "1",
+      page = "6"
+    )
+    val narrator = sampleNarrator(relatedHadithEntries = listOf(entry))
+
+    val profileText = formatNarratorProfileForCopy(narrator, language = Language.ENGLISH)
+    assertTrue(profileText.contains("مالك بن أنس"))
+    assertTrue(profileText.contains("Tarikh Ibn Ma'in • Vol. 1 • p. 120"))
+    assertTrue(profileText.contains("[Sahih al-Bukhari • Vol. 1 • p. 6 • #1]"))
+
+    val entryText = formatHadithEntryForCopy(entry, Language.ARABIC)
+    assertTrue(entryText.contains("[صحيح البخاري • Vol. 1 • p. 6 • #1]"))
+    assertTrue(entryText.contains("إنما الأعمال بالنيات"))
+
+    val evalText = formatEvaluationForCopy(narrator.evaluations.first(), Language.ENGLISH)
+    assertTrue(evalText.contains("Yahya ibn Ma'in"))
+    assertTrue(evalText.contains("ثقة ثبت حجة"))
+    assertTrue(evalText.contains("[Tarikh Ibn Ma'in • Vol. 1 • p. 120]"))
+
+    val citationText = formatCitationForCopy(
+      CitationResult(
+        id = 77L,
+        bookTitle = "تهذيب الكمال",
+        volume = "27",
+        page = "91",
+        entryNo = "5707",
+        headingDisplay = "مالك بن أنس",
+        bodyDisplay = "ثقة ثبت حجة"
+      )
+    )
+    assertTrue(citationText.contains("[تهذيب الكمال • Vol. 27 • p. 91 • #5707]"))
+    assertTrue(citationText.contains("مالك بن أنس"))
+  }
+
+  @Test
+  fun testSanitizeFavoriteDocIdProducesValidFirestoreSegment() {
+    val sanitized = UserSyncRepository.sanitizeFavoriteDocId("book/narrator 4512")
+    assertFalse(sanitized.contains("/"))
+    assertFalse(sanitized.contains(" "))
+    assertTrue(sanitized.length in 1..120)
+    assertEquals("book_narrator_4512", sanitized)
   }
 }

@@ -69,9 +69,14 @@ def build_exact_narrator_regex(normalized_query: str) -> str:
     if not tokens:
         return ""
     token_patterns: List[str] = []
-    for tok in tokens:
+    total_tokens = len(tokens)
+    for idx, tok in enumerate(tokens):
         if tok in ("بن", "ابن"):
             token_patterns.append("(ا)?بن")
+        elif tok in ("ابو", "ابي", "ابا"):
+            token_patterns.append("اب[ويا]")
+        elif total_tokens >= 2 and idx == total_tokens - 1 and tok.startswith("ال") and len(tok) >= 5:
+            token_patterns.append(f"(ال)?{_escape_posix_regex(tok[2:])}")
         else:
             token_patterns.append(_escape_posix_regex(tok))
     phrase_pattern = " +".join(token_patterns)

@@ -95,6 +95,40 @@ class MainActivity : ComponentActivity() {
         }
       }
 
+      // Observe per-user Firestore Favorites list when signed in for instant cross-device retrieval
+      LaunchedEffect(firebaseUser?.uid) {
+        val uid = firebaseUser?.uid?.trim().orEmpty()
+        if (uid.isNotEmpty()) {
+          runCatching {
+            val repo = UserSyncRepository(context)
+            repo.observeFavorites(uid).collect { favorites ->
+              viewModel.syncFirestoreFavorites(favorites)
+            }
+          }.onFailure { err ->
+            Log.w("MainActivity", "Firestore favorites listener skipped: ${err.message}")
+          }
+        }
+      }
+
+      val handleToggleFavoriteBookmark: (String) -> Unit = { narratorId ->
+        val narratorSnapshot = viewModel.findNarratorById(narratorId)
+        val nowBookmarked = viewModel.toggleBookmark(narratorId)
+        val uid = firebaseUser?.uid?.trim().orEmpty()
+        if (uid.isNotEmpty()) {
+          coroutineScope.launch {
+            val repo = UserSyncRepository(context)
+            val result = if (nowBookmarked && narratorSnapshot != null) {
+              repo.saveFavoriteNarrator(uid, narratorSnapshot)
+            } else {
+              repo.removeFavoriteNarrator(uid, narratorId)
+            }
+            result.onFailure { err ->
+              Log.w("MainActivity", "Firestore Favorites update failed: ${err.message}")
+            }
+          }
+        }
+      }
+
       LaunchedEffect(Unit) {
         if (uiState.allNarrators.isEmpty() && uiState.books.isEmpty() && uiState.indexedBooks.isEmpty()) {
           viewModel.refreshBackendData()
@@ -258,7 +292,7 @@ class MainActivity : ComponentActivity() {
                     onRefreshIndexedBooks = { viewModel.refreshIndexedBooks() },
                     onGenerationFilterChange = { viewModel.filterByGeneration(it) },
                     onNarratorSelected = { viewModel.selectNarrator(it) },
-                    onToggleBookmark = { viewModel.toggleBookmark(it) },
+                    onToggleBookmark = { handleToggleFavoriteBookmark(it) },
                     onTranslateEnglish = { viewModel.translatePassageToEnglish(it) },
                     onTranslateRomanUrdu = { viewModel.translatePassageToRomanUrdu(it) },
                     onExplainPassage = { viewModel.explainScholarlyPassage(it) },
@@ -330,7 +364,7 @@ class MainActivity : ComponentActivity() {
                       viewModel.selectNarrator(narratorId)
                       viewModel.setTab(NavDestination.SEARCH)
                     },
-                    onToggleBookmark = { viewModel.toggleBookmark(it) },
+                    onToggleBookmark = { handleToggleFavoriteBookmark(it) },
                     onNavigateToSearch = { viewModel.setTab(NavDestination.SEARCH) }
                   )
                 }

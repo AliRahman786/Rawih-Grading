@@ -709,3 +709,116 @@ def test_shamela_html_heading_separation_extracts_title_tags():
     assert any("عمر بن الخطاب" in h for h in headings)
     assert any("سفيان بن سعيد الثوري" in h for h in headings)
 
+
+def test_epub_inline_cross_reference_does_not_corrupt_printed_page_number():
+    """
+    Regression test for printed page drift:
+    Inline body cross-references such as 'انظر ص 12' or 'في ص: 99' MUST NOT overwrite
+    `current_printed_page`, and long paragraphs split into chunks MUST preserve the
+    true printed page number instead of artificially incrementing it.
+    """
+    container_xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<container version="1.0" xmlns="urn:oasis:names:tc:opendocument:xmlns:container">'
+        '<rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>'
+        '</container>'
+    )
+    content_opf = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<package xmlns="http://www.idpf.org/opf" version="2.0">'
+        '<manifest><item id="c1" href="ch1.xhtml" media-type="application/xhtml+xml"/></manifest>'
+        '<spine><itemref idref="c1"/></spine>'
+        '</package>'
+    )
+    xhtml = (
+        '<html xmlns="http://www.w3.org/1999/xhtml"><body>'
+        '<p>[ص: 145]</p>'
+        '<p>4512 - مالك بن أنس الأصبحي</p>'
+        '<p>إمام دار الهجرة ثقة ثبت حجة، انظر ص 12 وفي ص: 99 للتفصيل.</p>'
+        '<p>4513 - نافع مولى ابن عمر</p>'
+        '<p>ثقة ثبت فقيه مشهور، روى عن ابن عمر.</p>'
+        '</body></html>'
+    )
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as zf:
+        zf.writestr("mimetype", "application/epub+zip")
+        zf.writestr("META-INF/container.xml", container_xml)
+        zf.writestr("OEBPS/content.opf", content_opf)
+        zf.writestr("OEBPS/ch1.xhtml", xhtml.encode("utf-8"))
+
+    report = EpubService.validate_and_extract_epub(buf.getvalue())
+    entries, rejected = EpubService.extract_narrator_entries(
+        report=report, book_title="التاريخ الكبير", volume="7"
+    )
+    assert rejected == 0
+    nafi = next(e for e in entries if "نافع مولى ابن عمر" in e.heading_display)
+    assert nafi.page == "145", f"Inline cross-reference corrupted printed page to {nafi.page}"
+
+
+def test_kunyah_inflection_and_narration_chain_classification(db_session):
+    """
+    Regression test for reference & classification accuracy:
+    1) Searching 'أبو هريرة' MUST also match inflected 'أبي هريرة' and 'أبا هريرة'.
+    2) A fallback line starting with 'روى عن مالك بن أنس' MUST classify as
+       `scholarly_mention` (NOT `primary_biography`).
+    """
+    refs = [
+        NarratorRef(
+            book_title="تهذيب الكمال",
+            volume="34",
+            page="366",
+            entry_no="7698",
+            heading_display="7698 - أبو هريرة الدوسي",
+            heading_norm=normalize_arabic("7698 - أبو هريرة الدوسي"),
+            body_display="حافظ الصحابة رضي الله عنه.",
+            body_norm=normalize_arabic("حافظ الصحابة رضي الله عنه."),
+        ),
+        NarratorRef(
+            book_title="تهذيب الكمال",
+            volume="10",
+            page="88",
+            entry_no="2100",
+            heading_display="2100 - سعيد بن المسيب",
+            heading_norm=normalize_arabic("2100 - سعيد بن المسيب"),
+            body_display="روى عن أبي هريرة فأكثر وهو ثقة ثبت.",
+            body_norm=normalize_arabic("روى عن أبي هريرة فأكثر وهو ثقة ثبت."),
+        ),
+        NarratorRef(
+            book_title="التاريخ الكبير",
+            volume="7",
+            page="310",
+            entry_no="4512",
+            heading_display="4512 - مالك بن أنس المدني",
+            heading_norm=normalize_arabic("4512 - مالك بن أنس المدني"),
+            body_display="إمام دار الهجرة ثقة ثبت حجة.",
+            body_norm=normalize_arabic("إمام دار الهجرة ثقة ثبت حجة."),
+        ),
+        NarratorRef(
+            book_title="التاريخ الكبير",
+            volume="7",
+            page="312",
+            entry_no=None,
+            heading_display="روى عن مالك بن أنس ونافع",
+            heading_norm=normalize_arabic("روى عن مالك بن أنس ونافع"),
+            body_display="روى عن مالك بن أنس ونافع وغيرهما في ترجمة عبد الله بن وهب.",
+            body_norm=normalize_arabic("روى عن مالك بن أنس ونافع وغيرهما في ترجمة عبد الله بن وهب."),
+        ),
+    ]
+    db_session.add_all(refs)
+    db_session.commit()
+
+    # 1. Kunyah inflection: أبو هريرة matches both أبو هريرة (primary) and أبي هريرة (mention)
+    res_kunyah = DeterministicRijalSearchEngine.search(query="أبو هريرة", db=db_session)
+    assert res_kunyah.primary_count == 1
+    assert res_kunyah.mentions_count == 1
+    assert res_kunyah.primary_biographies[0].entry_no == "7698"
+    assert res_kunyah.scholarly_mentions[0].entry_no == "2100"
+
+    # 2. Narration-chain prefix guard: 'روى عن مالك بن أنس' is a mention, NOT primary biography
+    res_malik = DeterministicRijalSearchEngine.search(query="مالك بن أنس", db=db_session)
+    assert res_malik.primary_count == 1
+    assert res_malik.primary_biographies[0].entry_no == "4512"
+    assert res_malik.mentions_count == 1
+    assert res_malik.scholarly_mentions[0].match_scope == "scholarly_mention"
+
+

@@ -22,8 +22,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -38,6 +40,7 @@ import com.example.service.OfflineTargetLanguage
 import com.example.service.OfflineTranslator
 import com.example.ui.theme.*
 import com.example.util.AppStrings
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 @Composable
@@ -97,6 +100,28 @@ fun GradeBadge(
   }
 }
 
+fun formatEvaluationForCopy(
+  evaluation: Evaluation,
+  language: Language = Language.ENGLISH
+): String {
+  val scholar = if (language == Language.ARABIC) evaluation.scholarNameArabic else evaluation.scholarNameEnglish
+  val book = if (language == Language.ARABIC) evaluation.bookTitleArabic else evaluation.bookTitleEnglish
+  val pageNum = evaluation.printedPageNumber ?: evaluation.page
+  return buildString {
+    appendLine("$scholar:")
+    if (evaluation.statementArabic.isNotBlank()) {
+      appendLine(evaluation.statementArabic.trim())
+    }
+    if (language != Language.ARABIC && evaluation.statementEnglish.isNotBlank()) {
+      appendLine("“${evaluation.statementEnglish.trim()}”")
+    }
+    if (language == Language.ROMAN_URDU && evaluation.statementRomanUrdu.isNotBlank()) {
+      appendLine("“${evaluation.statementRomanUrdu.trim()}”")
+    }
+    append("[$book • Vol. ${evaluation.volume} • p. $pageNum]")
+  }.trim()
+}
+
 @Composable
 fun EvaluationItemCard(
   evaluation: Evaluation,
@@ -107,6 +132,9 @@ fun EvaluationItemCard(
   onExplainPassage: ((Evaluation) -> Unit)? = null,
   onOpenPdfViewer: ((String, Int, Int) -> Unit)? = null
 ) {
+  val clipboardManager = LocalClipboardManager.current
+  val copyScope = rememberCoroutineScope()
+  var isCopied by remember(evaluation.id) { mutableStateOf(false) }
   val (badgeBg, badgeText, badgeLabel) = when (evaluation.type) {
     EvaluationType.PRAISE -> Triple(
       VerifiedEmerald.copy(alpha = 0.2f),
@@ -399,30 +427,76 @@ fun EvaluationItemCard(
             fontWeight = FontWeight.SemiBold
           )
 
-          FilledTonalButton(
-            onClick = {
-              onOpenPdfViewer?.invoke(
-                evaluation.bookId.ifBlank { evaluation.bookTitleEnglish },
-                evaluation.volume,
-                evaluation.printedPageNumber ?: evaluation.page
-              )
-            },
-            modifier = Modifier.testTag("view_original_page_${evaluation.id}"),
-            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
-            shape = RoundedCornerShape(6.dp)
+          Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
           ) {
-            Icon(
-              Icons.Default.PictureAsPdf,
-              contentDescription = "View Original Page",
-              modifier = Modifier.size(14.dp),
-              tint = MaterialTheme.colorScheme.primary
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-              text = "View Original Page",
-              style = MaterialTheme.typography.labelSmall,
-              fontWeight = FontWeight.Bold
-            )
+            OutlinedButton(
+              onClick = {
+                clipboardManager.setText(AnnotatedString(formatEvaluationForCopy(evaluation, language)))
+                isCopied = true
+                copyScope.launch {
+                  delay(2000)
+                  isCopied = false
+                }
+              },
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("copy_evaluation_btn_${evaluation.id}"),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+              shape = RoundedCornerShape(6.dp),
+              border = BorderStroke(
+                1.dp,
+                if (isCopied) VerifiedEmerald.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f)
+              )
+            ) {
+              Icon(
+                imageVector = if (isCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+                contentDescription = if (language == Language.ARABIC) "نسخ القول مع المرجع" else "Copy scholarly verdict with reference",
+                modifier = Modifier.size(14.dp),
+                tint = if (isCopied) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = when {
+                  isCopied && language == Language.ARABIC -> "تم النسخ"
+                  isCopied -> "Copied"
+                  language == Language.ARABIC -> "نسخ"
+                  else -> "Copy"
+                },
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = if (isCopied) VerifiedEmerald else MaterialTheme.colorScheme.onSurface
+              )
+            }
+
+            FilledTonalButton(
+              onClick = {
+                onOpenPdfViewer?.invoke(
+                  evaluation.bookId.ifBlank { evaluation.bookTitleEnglish },
+                  evaluation.volume,
+                  evaluation.printedPageNumber ?: evaluation.page
+                )
+              },
+              modifier = Modifier
+                .heightIn(min = 48.dp)
+                .testTag("view_original_page_${evaluation.id}"),
+              contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+              shape = RoundedCornerShape(6.dp)
+            ) {
+              Icon(
+                Icons.Default.PictureAsPdf,
+                contentDescription = "View Original Page",
+                modifier = Modifier.size(14.dp),
+                tint = MaterialTheme.colorScheme.primary
+              )
+              Spacer(modifier = Modifier.width(4.dp))
+              Text(
+                text = "View Original Page",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold
+              )
+            }
           }
         }
       }

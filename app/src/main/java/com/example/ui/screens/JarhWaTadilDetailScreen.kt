@@ -206,7 +206,7 @@ fun JarhWaTadilDetailScreen(
             language = language,
             relatedCitations = relatedCitations,
             isBookmarked = isBookmarked,
-            showBookmarkButton = false,
+            showBookmarkButton = true,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
             onToggleBookmark = { onToggleBookmark(narratorId) },

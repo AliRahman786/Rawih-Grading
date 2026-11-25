@@ -40,7 +40,9 @@ import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AccountTree
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.Bookmark
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
 import androidx.compose.material.icons.filled.Gavel
@@ -67,6 +69,7 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -76,14 +79,18 @@ import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -167,17 +174,60 @@ fun computeJarhWaTadilStatusSummary(narrator: Narrator): JarhWaTadilStatusSummar
   )
 }
 
+private val ARABIC_LETTER_CLASS = "\u0621-\u064A\u0671\u06CC\u06A9"
+private val HAS_ARABIC_REGEX = Regex("[\u0600-\u06FF]")
+
+/**
+ * Builds a strict word-boundary regex for a normalized Arabic narrator name, matching
+ * `backend/services/arabic_normalizer.py::build_exact_narrator_regex()`:
+ * - Never matches substrings inside longer words (e.g. "علي" will NOT match "عليه" or "يعلى").
+ * - Handles patronymic `بن` / `ابن` and kunyah inflection `ابو` / `ابي` / `ابا`.
+ * - Allows optional definite article `ال` on a trailing long nisbah in multi-token queries.
+ */
+private fun buildStrictArabicNameRegex(rawName: String): Regex? {
+  val norm = ArabicNormalizer.normalize(rawName)
+  if (norm.length < 3 || !HAS_ARABIC_REGEX.containsMatchIn(norm)) return null
+  val tokens = norm.split(' ').filter { it.isNotBlank() }
+  if (tokens.isEmpty()) return null
+
+  val parts = tokens.mapIndexed { idx, tok ->
+    when {
+      tok == "بن" || tok == "ابن" -> "(?:ا)?بن"
+      tok == "ابو" || tok == "ابي" || tok == "ابا" -> "اب[ويا]"
+      idx == tokens.lastIndex && tokens.size >= 2 && tok.startsWith("ال") && tok.length >= 5 ->
+        "(?:ال)?${Regex.escape(tok.removePrefix("ال"))}"
+      idx == tokens.lastIndex && tokens.size >= 2 && !tok.startsWith("ال") && tok.length >= 4 ->
+        "(?:ال)?${Regex.escape(tok)}"
+      else -> Regex.escape(tok)
+    }
+  }
+  val phrase = parts.joinToString("\\s+")
+  return Regex("(?<![$ARABIC_LETTER_CLASS])$phrase(?![$ARABIC_LETTER_CLASS])")
+}
+
+private fun buildStrictLatinNameRegex(rawName: String): Regex? {
+  val cleaned = rawName.trim().replace(Regex("\\s+"), " ")
+  if (cleaned.length < 3 || HAS_ARABIC_REGEX.containsMatchIn(cleaned)) return null
+  val pattern = cleaned.split(' ')
+    .filter { it.isNotBlank() }
+    .joinToString("\\s+") { Regex.escape(it) }
+  if (pattern.isEmpty()) return null
+  return Regex("(?i)(?<![a-z0-9])$pattern(?![a-z0-9])")
+}
+
 /**
  * Grounded derivation of related hadith / attested source entries for a narrator.
- * Merges explicit `narrator.relatedHadithEntries` with any matched `CitationResult` records
- * from the active library search while deduplicating by source citation id or text hash.
- * Never fabricates or hallucinates unattested hadith entries.
+ * Merges explicit `narrator.relatedHadithEntries` with strictly verified `CitationResult` records:
+ * - Enforces exact word-boundary Arabic/Latin matching (zero substring leakage).
+ * - Requires non-empty provenance (`bookTitle`, `volume`, `page`) on derived citations.
+ * - Prioritizes `primary_biography` entries ahead of `scholarly_mention` entries, ordered by `matchScore`.
+ * - Never fabricates or hallucinates unattested hadith entries.
  */
 fun deriveRelatedHadithEntries(
   narrator: Narrator,
   relatedCitations: List<CitationResult> = emptyList()
 ): List<RelatedHadithEntry> {
-  val result = mutableListOf<RelatedHadithEntry>()
+  val explicitResult = mutableListOf<RelatedHadithEntry>()
   val seenKeys = mutableSetOf<String>()
 
   for (entry in narrator.relatedHadithEntries) {
@@ -185,35 +235,48 @@ fun deriveRelatedHadithEntries(
     val key = entry.sourceCitationId?.let { "cit_$it" }
       ?: "${entry.collectionArabic.trim()}_${entry.hadithNumber.trim()}_${entry.matnArabic.take(48)}"
     if (seenKeys.add(key)) {
-      result.add(entry)
+      explicitResult.add(entry)
     }
   }
 
-  val normalizedTargets = buildList {
-    val arNorm = ArabicNormalizer.normalize(narrator.nameArabic)
-    if (arNorm.length >= 3) add(arNorm)
-    val enNorm = narrator.canonicalName.trim().lowercase()
-    if (enNorm.length >= 3) add(enNorm)
+  val arabicRegexes = buildList {
+    buildStrictArabicNameRegex(narrator.nameArabic)?.let { add(it) }
     narrator.alternativeNames.forEach { alias ->
-      val n = ArabicNormalizer.normalize(alias)
-      if (n.length >= 3) add(n)
+      buildStrictArabicNameRegex(alias)?.let { add(it) }
+    }
+  }
+  val latinRegexes = buildList {
+    buildStrictLatinNameRegex(narrator.canonicalName)?.let { add(it) }
+    buildStrictLatinNameRegex(narrator.nameEnglish)?.let { add(it) }
+    narrator.alternativeNames.forEach { alias ->
+      buildStrictLatinNameRegex(alias)?.let { add(it) }
     }
   }
 
+  // Strict accuracy guard: never blindly attach citations when narrator identity is empty.
+  if (arabicRegexes.isEmpty() && latinRegexes.isEmpty()) {
+    return explicitResult
+  }
+
+  val matchedCitations = mutableListOf<Pair<CitationResult, RelatedHadithEntry>>()
   for (citation in relatedCitations) {
     val key = "cit_${citation.id}"
     if (key in seenKeys) continue
+    // Require grounded bibliographic provenance and non-empty body
+    if (citation.bookTitle.isBlank() || citation.volume.isBlank() || citation.page.isBlank()) continue
+    if (citation.bodyDisplay.isBlank() && citation.headingDisplay.isBlank()) continue
+
     val haystackArabic = ArabicNormalizer.normalize("${citation.headingDisplay} ${citation.bodyDisplay}")
-    val haystackLower = "${citation.headingDisplay} ${citation.bodyDisplay}".lowercase()
-    val matchesNarrator = normalizedTargets.isEmpty() || normalizedTargets.any { target ->
-      haystackArabic.contains(target) || haystackLower.contains(target)
-    }
+    val haystackRaw = "${citation.headingDisplay} ${citation.bodyDisplay}"
+    val matchesNarrator = arabicRegexes.any { it.containsMatchIn(haystackArabic) } ||
+      latinRegexes.any { it.containsMatchIn(haystackRaw) }
     if (!matchesNarrator) continue
+
     if (seenKeys.add(key)) {
       val firstGrading = citation.extractedGradings.firstOrNull()?.keywordVerbatim.orEmpty()
       val role = if (citation.matchScope == "primary_biography") "Primary Tarjamah" else "Isnad / Citation Mention"
-      result.add(
-        RelatedHadithEntry(
+      matchedCitations.add(
+        citation to RelatedHadithEntry(
           id = "citation_${citation.id}",
           collectionArabic = citation.bookTitle,
           collectionEnglish = citation.edition?.takeIf { it.isNotBlank() } ?: citation.bookTitle,
@@ -231,7 +294,131 @@ fun deriveRelatedHadithEntries(
     }
   }
 
-  return result
+  val sortedDerived = matchedCitations
+    .sortedWith(
+      compareByDescending<Pair<CitationResult, RelatedHadithEntry>> { it.first.matchScope == "primary_biography" }
+        .thenByDescending { it.first.matchScore }
+        .thenBy { it.first.id }
+    )
+    .map { it.second }
+
+  return explicitResult + sortedDerived
+}
+
+/**
+ * Formats a single related hadith / citation entry with exact bibliographic reference for clipboard copy.
+ */
+fun formatHadithEntryForCopy(
+  entry: RelatedHadithEntry,
+  language: Language = Language.ENGLISH
+): String {
+  val provenanceParts = buildList {
+    val book = if (language == Language.ARABIC) {
+      entry.collectionArabic.ifBlank { entry.collectionEnglish }
+    } else {
+      entry.collectionEnglish.ifBlank { entry.collectionArabic }
+    }
+    if (book.isNotBlank()) add(book)
+    if (entry.volume.isNotBlank()) add("Vol. ${entry.volume}")
+    if (entry.page.isNotBlank()) add("p. ${entry.page}")
+    if (entry.hadithNumber.isNotBlank()) add("#${entry.hadithNumber}")
+  }
+  return buildString {
+    if (provenanceParts.isNotEmpty()) {
+      append("[${provenanceParts.joinToString(" • ")}]")
+    }
+    if (entry.bookChapter.isNotBlank()) {
+      if (isNotEmpty()) append('\n')
+      append(entry.bookChapter.trim())
+    }
+    if (entry.matnArabic.isNotBlank()) {
+      if (isNotEmpty()) append('\n')
+      append(entry.matnArabic.trim())
+    }
+    if (entry.matnTranslation.isNotBlank()) {
+      if (isNotEmpty()) append('\n')
+      append(entry.matnTranslation.trim())
+    }
+    if (entry.gradeLabel.isNotBlank()) {
+      if (isNotEmpty()) append('\n')
+      append(if (language == Language.ARABIC) "الحكم: ${entry.gradeLabel}" else "Grade: ${entry.gradeLabel}")
+    }
+  }.trim()
+}
+
+/**
+ * Formats the complete Narrator Profile dossier (biographical data, Jarh wa Ta'dil summary,
+ * scholarly verdicts with exact volume/page references, and linked hadith entries) for clipboard copy.
+ */
+fun formatNarratorProfileForCopy(
+  narrator: Narrator,
+  summary: JarhWaTadilStatusSummary = computeJarhWaTadilStatusSummary(narrator),
+  relatedEntries: List<RelatedHadithEntry> = narrator.relatedHadithEntries,
+  language: Language = Language.ENGLISH
+): String {
+  return buildString {
+    appendLine(narrator.nameArabic.trim())
+    if (narrator.canonicalName.isNotBlank()) {
+      appendLine(narrator.canonicalName.trim())
+    }
+    val meta = buildList {
+      val gen = if (language == Language.ARABIC) narrator.generationArabic else narrator.generation
+      if (gen.isNotBlank()) add(gen)
+      narrator.deathYearHijri?.let {
+        add(if (language == Language.ARABIC) "توفي $it هـ" else "Died $it AH")
+      }
+      if (narrator.kunya.isNotBlank()) {
+        add(if (language == Language.ARABIC) "الكنية: ${narrator.kunya}" else "Kunyah: ${narrator.kunya}")
+      }
+    }
+    if (meta.isNotEmpty()) appendLine(meta.joinToString(" • "))
+    if (narrator.nasab.isNotBlank()) {
+      appendLine(if (language == Language.ARABIC) "النسب: ${narrator.nasab}" else "Nasab: ${narrator.nasab}")
+    }
+
+    val gradeLine = listOf(narrator.overallGradeArabic, narrator.overallGradeEnglish)
+      .filter { it.isNotBlank() }
+      .distinct()
+      .joinToString(" — ")
+    if (gradeLine.isNotBlank()) {
+      appendLine()
+      appendLine(
+        if (language == Language.ARABIC) {
+          "حالة الجرح والتعديل: $gradeLine (تعديل: ${summary.praiseCount} | جرح: ${summary.criticismCount} | توقف: ${summary.neutralCount})"
+        } else {
+          "Jarh wa Ta'dil Status: $gradeLine (Ta'dil: ${summary.praiseCount} | Jarh: ${summary.criticismCount} | Neutral: ${summary.neutralCount})"
+        }
+      )
+    }
+
+    if (narrator.biographyArabic.isNotBlank()) {
+      appendLine()
+      appendLine(narrator.biographyArabic.trim())
+    }
+    if (language != Language.ARABIC && narrator.biographyEnglish.isNotBlank()) {
+      appendLine(narrator.biographyEnglish.trim())
+    }
+
+    if (narrator.evaluations.isNotEmpty()) {
+      appendLine()
+      appendLine(if (language == Language.ARABIC) "أقوال الأئمة النقاد:" else "Scholarly Verdicts:")
+      narrator.evaluations.forEach { ev ->
+        val scholar = if (language == Language.ARABIC) ev.scholarNameArabic else ev.scholarNameEnglish
+        val book = if (language == Language.ARABIC) ev.bookTitleArabic else ev.bookTitleEnglish
+        val printedPage = ev.printedPageNumber ?: ev.page
+        appendLine("• $scholar: ${ev.statementArabic.trim()} [$book • Vol. ${ev.volume} • p. $printedPage]")
+      }
+    }
+
+    if (relatedEntries.isNotEmpty()) {
+      appendLine()
+      appendLine(if (language == Language.ARABIC) "المرويات والمصادر المرتبطة:" else "Related Hadith & Attested References:")
+      relatedEntries.forEach { entry ->
+        appendLine(formatHadithEntryForCopy(entry, language))
+        appendLine("---")
+      }
+    }
+  }.trimEnd('-', '\n', ' ')
 }
 
 private fun openValidatedSourceUrl(context: Context, rawUrl: String?): Boolean {
@@ -304,6 +491,8 @@ fun NarratorProfileComponent(
       item(key = "profile_header_${narrator.id}") {
         BiographicalDossierCard(
           narrator = narrator,
+          summary = statusSummary,
+          relatedEntries = relatedEntries,
           language = language,
           isBookmarked = isBookmarked,
           showBookmarkButton = showBookmarkButton,
@@ -435,11 +624,17 @@ fun NarratorProfileComponent(
 @Composable
 private fun BiographicalDossierCard(
   narrator: Narrator,
+  summary: JarhWaTadilStatusSummary,
+  relatedEntries: List<RelatedHadithEntry>,
   language: Language,
   isBookmarked: Boolean,
   showBookmarkButton: Boolean,
   onToggleBookmark: () -> Unit
 ) {
+  val clipboardManager = LocalClipboardManager.current
+  val coroutineScope = rememberCoroutineScope()
+  var copiedProfile by remember(narrator.id) { mutableStateOf(false) }
+
   val goldGlow = ElegantGold.copy(alpha = 0.14f)
   val emeraldGlow = VerifiedEmerald.copy(alpha = 0.08f)
   val monogramChar = remember(narrator.nameArabic, narrator.canonicalName) {
@@ -480,7 +675,7 @@ private fun BiographicalDossierCard(
         .testTag("narrator_profile_header_card"),
       verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-      // Top provenance strip + bookmark action
+      // Top provenance strip + Copy & Save-to-Favorites actions
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -489,7 +684,8 @@ private fun BiographicalDossierCard(
         Surface(
           shape = RoundedCornerShape(8.dp),
           color = ElegantGold.copy(alpha = 0.16f),
-          border = BorderStroke(1.dp, ElegantGold.copy(alpha = 0.4f))
+          border = BorderStroke(1.dp, ElegantGold.copy(alpha = 0.4f)),
+          modifier = Modifier.weight(1f, fill = false)
         ) {
           Row(
             modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
@@ -509,23 +705,103 @@ private fun BiographicalDossierCard(
               ),
               style = MaterialTheme.typography.labelSmall,
               fontWeight = FontWeight.Bold,
-              color = ElegantGold
+              color = ElegantGold,
+              maxLines = 1,
+              overflow = TextOverflow.Ellipsis
             )
           }
         }
 
-        if (showBookmarkButton) {
-          IconButton(
-            onClick = onToggleBookmark,
+        Row(
+          verticalAlignment = Alignment.CenterVertically,
+          horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+          Surface(
+            onClick = {
+              val copyPayload = formatNarratorProfileForCopy(narrator, summary, relatedEntries, language)
+              clipboardManager.setText(AnnotatedString(copyPayload))
+              copiedProfile = true
+              coroutineScope.launch {
+                delay(2000)
+                copiedProfile = false
+              }
+            },
             modifier = Modifier
               .minimumInteractiveComponentSize()
-              .testTag("narrator_profile_bookmark_btn")
-          ) {
-            Icon(
-              imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
-              contentDescription = stringResource(R.string.narrator_profile_bookmark_cd),
-              tint = if (isBookmarked) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant
+              .testTag("narrator_profile_copy_btn"),
+            shape = RoundedCornerShape(10.dp),
+            color = if (copiedProfile) VerifiedEmerald.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+            border = BorderStroke(
+              1.dp,
+              if (copiedProfile) VerifiedEmerald.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
             )
+          ) {
+            Row(
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+              verticalAlignment = Alignment.CenterVertically,
+              horizontalArrangement = Arrangement.spacedBy(5.dp)
+            ) {
+              Icon(
+                imageVector = if (copiedProfile) Icons.Default.Check else Icons.Default.ContentCopy,
+                contentDescription = stringResource(R.string.narrator_profile_copy_cd),
+                tint = if (copiedProfile) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.size(16.dp)
+              )
+              Text(
+                text = stringResource(
+                  when {
+                    copiedProfile && language == Language.ARABIC -> R.string.narrator_profile_copied_ar
+                    copiedProfile -> R.string.narrator_profile_copied
+                    language == Language.ARABIC -> R.string.narrator_profile_copy_ar
+                    else -> R.string.narrator_profile_copy
+                  }
+                ),
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = if (copiedProfile) VerifiedEmerald else MaterialTheme.colorScheme.onSurface
+              )
+            }
+          }
+
+          if (showBookmarkButton) {
+            Surface(
+              onClick = onToggleBookmark,
+              modifier = Modifier
+                .minimumInteractiveComponentSize()
+                .testTag("narrator_profile_bookmark_btn"),
+              shape = RoundedCornerShape(10.dp),
+              color = if (isBookmarked) ElegantGold.copy(alpha = 0.2f) else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f),
+              border = BorderStroke(
+                1.dp,
+                if (isBookmarked) ElegantGold.copy(alpha = 0.65f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.35f)
+              )
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+              ) {
+                Icon(
+                  imageVector = if (isBookmarked) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+                  contentDescription = stringResource(R.string.narrator_profile_bookmark_cd),
+                  tint = if (isBookmarked) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(16.dp)
+                )
+                Text(
+                  text = stringResource(
+                    when {
+                      isBookmarked && language == Language.ARABIC -> R.string.narrator_profile_saved_favorite_ar
+                      isBookmarked -> R.string.narrator_profile_saved_favorite
+                      language == Language.ARABIC -> R.string.narrator_profile_save_favorite_ar
+                      else -> R.string.narrator_profile_save_favorite
+                    }
+                  ),
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = if (isBookmarked) ElegantGold else MaterialTheme.colorScheme.onSurface
+                )
+              }
+            }
           }
         }
       }
@@ -1102,7 +1378,10 @@ private fun RelatedHadithEntryCard(
   language: Language
 ) {
   val context = LocalContext.current
+  val clipboardManager = LocalClipboardManager.current
+  val coroutineScope = rememberCoroutineScope()
   var isExpanded by rememberSaveable(entry.id) { mutableStateOf(false) }
+  var isCopied by remember(entry.id) { mutableStateOf(false) }
 
   val provenanceText = remember(entry) {
     buildList {
@@ -1179,15 +1458,38 @@ private fun RelatedHadithEntryCard(
           }
         }
 
-        IconButton(
-          onClick = { isExpanded = !isExpanded },
-          modifier = Modifier.minimumInteractiveComponentSize()
-        ) {
-          Icon(
-            imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
-            contentDescription = stringResource(R.string.narrator_profile_expand_hadith_cd),
-            tint = MaterialTheme.colorScheme.onSurfaceVariant
-          )
+        Row(verticalAlignment = Alignment.CenterVertically) {
+          IconButton(
+            onClick = {
+              clipboardManager.setText(AnnotatedString(formatHadithEntryForCopy(entry, language)))
+              isCopied = true
+              coroutineScope.launch {
+                delay(2000)
+                isCopied = false
+              }
+            },
+            modifier = Modifier
+              .minimumInteractiveComponentSize()
+              .testTag("narrator_hadith_copy_btn_${entry.id}")
+          ) {
+            Icon(
+              imageVector = if (isCopied) Icons.Default.Check else Icons.Default.ContentCopy,
+              contentDescription = stringResource(R.string.narrator_profile_copy_entry_cd),
+              tint = if (isCopied) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.size(18.dp)
+            )
+          }
+
+          IconButton(
+            onClick = { isExpanded = !isExpanded },
+            modifier = Modifier.minimumInteractiveComponentSize()
+          ) {
+            Icon(
+              imageVector = if (isExpanded) Icons.Default.ExpandLess else Icons.Default.ExpandMore,
+              contentDescription = stringResource(R.string.narrator_profile_expand_hadith_cd),
+              tint = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+          }
         }
       }
 

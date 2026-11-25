@@ -126,12 +126,77 @@
         "canonicalName",
         "generation"
       ]
+    },
+    "FavoriteNarrator": {
+      "title": "FavoriteNarrator",
+      "description": "Bookmarked narrator saved to a researcher's per-user Favorites list in Firestore for quick retrieval.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID of the owner."
+        },
+        "narratorId": {
+          "type": "string",
+          "description": "Sanitized identifier of the bookmarked narrator."
+        },
+        "nameArabic": {
+          "type": "string",
+          "description": "Canonical Arabic name of the narrator."
+        },
+        "canonicalName": {
+          "type": "string",
+          "description": "Canonical transliterated / English name."
+        },
+        "kunya": {
+          "type": "string",
+          "description": "Documented Kunyah (optional)."
+        },
+        "generation": {
+          "type": "string",
+          "description": "Tabaqah / generation label."
+        },
+        "overallGradeArabic": {
+          "type": "string",
+          "description": "Overall Jarh wa Ta'dil grade in Arabic."
+        },
+        "overallGradeEnglish": {
+          "type": "string",
+          "description": "Overall Jarh wa Ta'dil grade in English."
+        },
+        "deathYearHijri": {
+          "type": "integer",
+          "description": "Optional Hijri death year."
+        },
+        "savedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the narrator was added to Favorites."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the favorite entry was last updated."
+        }
+      },
+      "required": [
+        "userId",
+        "narratorId",
+        "nameArabic",
+        "canonicalName",
+        "savedAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
     "/users/{userId}": {
       "schema": "UserSyncProfile",
       "description": "Per-user researcher synchronization document isolated by Firebase Auth UID."
+    },
+    "/users/{userId}/favorites/{narratorId}": {
+      "schema": "FavoriteNarrator",
+      "description": "Per-user saved Favorites list of bookmarked narrators isolated by Firebase Auth UID."
     },
     "/narrators/{narratorId}": {
       "schema": "NarratorRecord",

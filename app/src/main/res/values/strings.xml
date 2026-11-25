@@ -44,6 +44,16 @@
     <string name="narrator_profile_search_citations">Search Indexed Citations</string>
     <string name="narrator_profile_search_citations_ar">بحث في المصادر المفهرسة</string>
     <string name="narrator_profile_bookmark_cd">Toggle narrator bookmark</string>
+    <string name="narrator_profile_save_favorite">Save to Favorites</string>
+    <string name="narrator_profile_saved_favorite">Saved</string>
+    <string name="narrator_profile_save_favorite_ar">حفظ في المفضلة</string>
+    <string name="narrator_profile_saved_favorite_ar">في المفضلة</string>
+    <string name="narrator_profile_copy">Copy</string>
+    <string name="narrator_profile_copy_ar">نسخ</string>
+    <string name="narrator_profile_copied">Copied</string>
+    <string name="narrator_profile_copied_ar">تم النسخ</string>
+    <string name="narrator_profile_copy_cd">Copy narrator dossier and references</string>
+    <string name="narrator_profile_copy_entry_cd">Copy hadith entry with reference</string>
     <string name="narrator_profile_expand_hadith_cd">Toggle hadith entry details</string>
     <string name="narrator_profile_open_source_cd">Open original source document</string>
 </resources>

@@ -1247,14 +1247,16 @@ object RawihRepository {
     }
   }
 
-  suspend fun toggleBookmarkApi(narratorId: String) = withContext(Dispatchers.IO) {
+  suspend fun toggleBookmarkApi(narratorId: String, willBeBookmarked: Boolean? = null) = withContext(Dispatchers.IO) {
     val current = _narrators.value.find { it.id == narratorId } ?: return@withContext
-    val willBeBookmarked = !current.isBookmarked
+    val targetBookmarked = willBeBookmarked ?: !current.isBookmarked
 
-    toggleBookmark(narratorId)
+    if (willBeBookmarked == null) {
+      toggleBookmark(narratorId)
+    }
 
     try {
-      val response = if (willBeBookmarked) {
+      val response = if (targetBookmarked) {
         ApiClient.service.addBookmark(BookmarkCreateDto(narratorId = narratorId))
       } else {
         ApiClient.service.removeBookmark(narratorId = narratorId)
@@ -1269,15 +1271,45 @@ object RawihRepository {
     }
   }
 
-  fun toggleBookmark(narratorId: String) {
+  fun toggleBookmark(narratorId: String): Boolean {
+    var nowBookmarked = false
     _narrators.update { list ->
       list.map { narrator ->
         if (narrator.id == narratorId) {
-          narrator.copy(isBookmarked = !narrator.isBookmarked)
+          nowBookmarked = !narrator.isBookmarked
+          narrator.copy(isBookmarked = nowBookmarked)
         } else {
           narrator
         }
       }
+    }
+    val count = _narrators.value.count { it.isBookmarked }
+    _userProfile.update { it.copy(bookmarksCount = count) }
+    return nowBookmarked
+  }
+
+  /**
+   * Synchronizes per-user Firestore Favorites into repository state so bookmarked narrators
+   * are always immediately retrievable across restarts and devices.
+   */
+  fun syncFirestoreFavorites(favorites: List<com.example.data.firebase.FavoriteNarratorRecord>) {
+    val favIdSet = favorites.map { it.narratorId.ifBlank { it.docId } }.toSet()
+    _narrators.update { currentList ->
+      val updatedExisting = currentList.map { narrator ->
+        val safeId = com.example.data.firebase.UserSyncRepository.sanitizeFavoriteDocId(narrator.id)
+        val isFav = favIdSet.contains(narrator.id) || favIdSet.contains(safeId)
+        if (narrator.isBookmarked != isFav) narrator.copy(isBookmarked = isFav) else narrator
+      }
+      val existingIds = updatedExisting.flatMap { n ->
+        listOf(n.id, com.example.data.firebase.UserSyncRepository.sanitizeFavoriteDocId(n.id))
+      }.toSet()
+      val missingStubs = favorites
+        .filter { fav ->
+          val fid = fav.narratorId.ifBlank { fav.docId }
+          fid.isNotBlank() && fid !in existingIds
+        }
+        .map { it.toLightweightNarrator() }
+      updatedExisting + missingStubs
     }
     val count = _narrators.value.count { it.isBookmarked }
     _userProfile.update { it.copy(bookmarksCount = count) }

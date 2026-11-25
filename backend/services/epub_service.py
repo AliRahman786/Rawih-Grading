@@ -30,6 +30,13 @@ ARABIC_PRINTED_PAGE_REGEX = re.compile(
     re.IGNORECASE
 )
 
+# Strict printed page marker for inline body scanning (must be bracketed or standalone on a line
+# so cross-references like "انظر ص 12" never corrupt the current biography's printed page reference)
+STRICT_PRINTED_PAGE_MARKER_REGEX = re.compile(
+    r"(?:(?:\[|\()\s*ص(?:فحة)?\s*[:\.]?\s*([0-9\u0660-\u0669]+)\s*(?:\]|\))|^\s*ص(?:فحة)?\s*[:\.]?\s*([0-9\u0660-\u0669]+)\s*$)",
+    re.IGNORECASE | re.MULTILINE
+)
+
 # Numbered narrator entry heading pattern (Shamela / classical Rijal editions):
 # Examples: "4512 - مالك بن أنس", "١٢٣ - أبو هريرة", "[145] سفيان الثوري", "(12) شعبة بن الحجاج"
 NUMBERED_ENTRY_HEADING_REGEX = re.compile(
@@ -307,16 +314,14 @@ class EpubService:
 
                 if seg_page_num is not None:
                     current_printed_page = seg_page_num
-                elif current_printed_page is not None:
-                    # Increment printed page number when moving across natural page boundaries
-                    current_printed_page += 1
-
-                # Check for inline Arabic printed page markers like [ص: 145]
-                inline_match = ARABIC_PRINTED_PAGE_REGEX.search(clean_text)
-                if inline_match:
-                    detected_num = parse_page_number_to_int(inline_match.group(1))
-                    if detected_num is not None:
-                        current_printed_page = detected_num
+                else:
+                    # Only update printed page from strict bracketed/standalone markers (never cross-refs like "انظر ص 12")
+                    inline_match = STRICT_PRINTED_PAGE_MARKER_REGEX.search(clean_text)
+                    if inline_match:
+                        raw_num = inline_match.group(1) or inline_match.group(2)
+                        detected_num = parse_page_number_to_int(raw_num or "")
+                        if detected_num is not None:
+                            current_printed_page = detected_num
 
                 ar_chars = len(re.findall(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]", clean_text))
                 total_arabic_chars += ar_chars
@@ -515,8 +520,8 @@ class EpubService:
         # Search for pagebreak tags
         matches = list(PAGEBREAK_TAG_REGEX.finditer(html_content))
         if not matches:
-            # Check if inline [ص: 123] markers exist
-            inline_matches = list(ARABIC_PRINTED_PAGE_REGEX.finditer(html_content))
+            # Check if strict bracketed/standalone [ص: 123] markers exist (ignoring inline cross-refs like "انظر ص 12")
+            inline_matches = list(STRICT_PRINTED_PAGE_MARKER_REGEX.finditer(html_content))
             if inline_matches:
                 segments = []
                 last_idx = 0
@@ -527,7 +532,8 @@ class EpubService:
                         chunk = html_content[last_idx:start_idx]
                         if chunk.strip():
                             segments.append((current_page, default_chapter, chunk))
-                    current_page = parse_page_number_to_int(im.group(1))
+                    raw_num = im.group(1) or im.group(2)
+                    current_page = parse_page_number_to_int(raw_num or "")
                     last_idx = im.end()
                 if last_idx < len(html_content):
                     chunk = html_content[last_idx:]

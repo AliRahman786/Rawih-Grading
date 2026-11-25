@@ -44,6 +44,20 @@ service cloud.firestore {
              data.generation is string;
     }
 
+    function isValidFavoriteNarrator(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.narratorId is string && isValidId(data.narratorId) &&
+             data.nameArabic is string && data.nameArabic.size() >= 1 && data.nameArabic.size() <= 200 &&
+             data.canonicalName is string && data.canonicalName.size() >= 1 && data.canonicalName.size() <= 200 &&
+             (!('kunya' in data) || (data.kunya is string && data.kunya.size() <= 150)) &&
+             (!('generation' in data) || (data.generation is string && data.generation.size() <= 120)) &&
+             (!('overallGradeArabic' in data) || (data.overallGradeArabic is string && data.overallGradeArabic.size() <= 200)) &&
+             (!('overallGradeEnglish' in data) || (data.overallGradeEnglish is string && data.overallGradeEnglish.size() <= 200)) &&
+             (!('deathYearHijri' in data) || data.deathYearHijri == null || (data.deathYearHijri is int && data.deathYearHijri >= 0 && data.deathYearHijri <= 2000)) &&
+             data.savedAt is timestamp && data.savedAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
     // 3. Per-User Researcher Sync Collection (/users/{userId})
     match /users/{userId} {
       allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
@@ -66,6 +80,33 @@ service cloud.firestore {
                        incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'email', 'preferredLanguage', 'bookmarkedNarratorIds', 'updatedAt']);
 
       allow delete: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+      // 3b. Per-User Favorites List (/users/{userId}/favorites/{narratorId})
+      match /favorites/{narratorId} {
+        allow get, list: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+
+        allow create: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(narratorId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == request.auth.uid &&
+                         incoming().narratorId == narratorId &&
+                         incoming().keys().hasAll(['userId', 'narratorId', 'nameArabic', 'canonicalName', 'savedAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'narratorId', 'nameArabic', 'canonicalName', 'kunya', 'generation', 'overallGradeArabic', 'overallGradeEnglish', 'deathYearHijri', 'savedAt', 'updatedAt']) &&
+                         isValidFavoriteNarrator(incoming());
+
+        allow update: if isSignedIn() &&
+                         isValidId(userId) &&
+                         isValidId(narratorId) &&
+                         request.auth.uid == userId &&
+                         incoming().userId == existing().userId &&
+                         incoming().narratorId == existing().narratorId &&
+                         incoming().savedAt == existing().savedAt &&
+                         incoming().keys().hasOnly(['userId', 'narratorId', 'nameArabic', 'canonicalName', 'kunya', 'generation', 'overallGradeArabic', 'overallGradeEnglish', 'deathYearHijri', 'savedAt', 'updatedAt']) &&
+                         isValidFavoriteNarrator(incoming());
+
+        allow delete: if isSignedIn() && isValidId(userId) && isValidId(narratorId) && request.auth.uid == userId;
+      }
     }
 
     // 4. Narrators & Jarh wa Ta'dil Evaluations (/narrators/{narratorId})
