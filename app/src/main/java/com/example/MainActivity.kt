@@ -26,6 +26,7 @@ import com.example.auth.FirebaseAuthManager
 import com.example.data.RawihRepository
 import com.example.data.firebase.UserSyncProfile
 import com.example.data.firebase.UserSyncRepository
+import com.example.firebase.configureAppCheck
 import com.example.model.NavDestination
 import com.example.ui.components.AcademicTopBar
 import com.example.ui.components.AdaptiveNavigationScaffold
@@ -44,6 +45,7 @@ import kotlinx.coroutines.launch
 class MainActivity : ComponentActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
+    configureAppCheck(this, intent)
     enableEdgeToEdge()
 
     runCatching { FirebaseApp.initializeApp(this) }
@@ -169,8 +171,10 @@ class MainActivity : ComponentActivity() {
                   AcademicTopBar(
                     language = uiState.currentLanguage,
                     themeMode = uiState.themeMode,
+                    currentTab = uiState.currentTab,
                     onLanguageChange = { viewModel.setLanguage(it) },
-                    onThemeModeChange = { viewModel.setThemeMode(it) }
+                    onThemeModeChange = { viewModel.setThemeMode(it) },
+                    onOpenBookmarks = { viewModel.setTab(NavDestination.BOOKMARKS) }
                   )
                   if (uiState.isLoading) {
                     LinearProgressIndicator(
@@ -258,12 +262,19 @@ class MainActivity : ComponentActivity() {
                     onNavigateToSearch = { query ->
                       viewModel.quickSearchFromHome(query)
                     },
+                    onNavigateToAiChat = { viewModel.setTab(NavDestination.AI_CHAT) },
                     onNavigateToLibrary = { viewModel.setTab(NavDestination.LIBRARY) },
                     onNavigateToHistory = { viewModel.setTab(NavDestination.HISTORY) },
                     onNarratorSelected = { narratorId ->
                       viewModel.selectNarrator(narratorId)
                       viewModel.setTab(NavDestination.SEARCH)
                     }
+                  )
+                }
+                NavDestination.AI_CHAT -> {
+                  GeminiChatScreen(
+                    language = uiState.currentLanguage,
+                    windowDimensions = windowDimensions
                   )
                 }
                 NavDestination.SEARCH -> {

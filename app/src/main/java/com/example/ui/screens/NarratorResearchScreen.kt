@@ -34,6 +34,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.ArrowForward
 import androidx.compose.material.icons.automirrored.filled.MenuBook
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material.icons.filled.Balance
 import androidx.compose.material.icons.filled.Bookmark
 import androidx.compose.material.icons.filled.Check
@@ -42,6 +43,7 @@ import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.CloudDone
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.FilterList
 import androidx.compose.material.icons.filled.FindInPage
 import androidx.compose.material.icons.filled.OfflineBolt
 import androidx.compose.material.icons.filled.PersonSearch
@@ -52,12 +54,9 @@ import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.MenuAnchorType
-import androidx.compose.material3.ExposedDropdownMenuBox
-import androidx.compose.material3.ExposedDropdownMenuDefaults
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -122,6 +121,7 @@ import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.VerifiedEmerald
 import com.example.util.AppStrings
+import com.example.util.NarratorSearchAccuracy
 import com.example.util.WindowDimensions
 import java.util.Locale
 
@@ -138,10 +138,17 @@ private fun openValidatedExternalUrl(context: Context, rawUrl: String?): Boolean
 }
 
 private fun formatProvenanceHeader(citation: CitationResult): String {
+  val dual = NarratorSearchAccuracy.resolveDualPages(
+    page = citation.page,
+    bodyDisplay = citation.bodyDisplay,
+    explicitPrintedPage = citation.printedPage,
+    explicitEpubPage = citation.epubPage
+  )
   val parts = mutableListOf(
     citation.bookTitle,
     "Vol. ${citation.volume}",
-    "p. ${citation.page}"
+    "Printed p. ${dual.printedPage}",
+    "EPUB p. ${dual.epubPage}"
   )
   val entry = citation.entryNo?.trim()
   if (!entry.isNullOrEmpty()) {
@@ -205,6 +212,7 @@ fun NarratorResearchScreen(
     BackHandler { selectedCitation = null }
     CitationDetailScreen(
       citation = selectedCitation!!,
+      activeQuery = citationSearchSummary?.normalizedQuery ?: searchQuery,
       language = language,
       onBack = { selectedCitation = null }
     )
@@ -250,13 +258,13 @@ fun NarratorResearchScreen(
     Row(
       modifier = Modifier
         .fillMaxSize()
-        .padding(16.dp),
-      horizontalArrangement = Arrangement.spacedBy(16.dp)
+        .padding(14.dp),
+      horizontalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-      // Left Pane: Search, Dynamic Book Dropdown & Results
+      // Left Pane: Compact Search, Dynamic Book Dropdown & Results
       Card(
         modifier = Modifier
-          .weight(0.44f)
+          .weight(0.42f)
           .fillMaxHeight(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(16.dp),
@@ -265,8 +273,8 @@ fun NarratorResearchScreen(
         Column(
           modifier = Modifier
             .fillMaxSize()
-            .padding(14.dp),
-          verticalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(12.dp),
+          verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
           NarratorSearchHeader(
             searchQuery = searchQuery,
@@ -290,6 +298,7 @@ fun NarratorResearchScreen(
             primaryBiographies = primaryBiographies,
             scholarlyMentions = scholarlyMentions,
             citationSearchSummary = citationSearchSummary,
+            activeQuery = citationSearchSummary?.normalizedQuery ?: searchQuery,
             indexedBooks = indexedBooks,
             narrators = narrators,
             selectedNarratorId = selectedNarrator?.id,
@@ -314,7 +323,7 @@ fun NarratorResearchScreen(
       // Right Pane: Citation Detail or Narrator Dossier
       Card(
         modifier = Modifier
-          .weight(0.56f)
+          .weight(0.58f)
           .fillMaxHeight(),
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
         shape = RoundedCornerShape(16.dp),
@@ -324,6 +333,7 @@ fun NarratorResearchScreen(
           activeTabletCitation != null && (selectedCitation != null || citationResults.isNotEmpty()) -> {
             CitationDetailContent(
               citation = activeTabletCitation,
+              activeQuery = citationSearchSummary?.normalizedQuery ?: searchQuery,
               language = language
             )
           }
@@ -364,12 +374,12 @@ fun NarratorResearchScreen(
       }
     }
   } else {
-    // Phone Single-Column Layout
+    // Mobile-First Phone Single-Column Layout: ultra-compact header so >75% viewport shows results
     Column(
       modifier = Modifier
         .fillMaxSize()
-        .padding(16.dp),
-      verticalArrangement = Arrangement.spacedBy(12.dp)
+        .padding(horizontal = 10.dp, vertical = 6.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
       NarratorSearchHeader(
         searchQuery = searchQuery,
@@ -393,6 +403,7 @@ fun NarratorResearchScreen(
         primaryBiographies = primaryBiographies,
         scholarlyMentions = scholarlyMentions,
         citationSearchSummary = citationSearchSummary,
+        activeQuery = citationSearchSummary?.normalizedQuery ?: searchQuery,
         indexedBooks = indexedBooks,
         narrators = narrators,
         selectedNarratorId = null,
@@ -415,24 +426,26 @@ fun NarratorResearchScreen(
   }
 }
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EpubSearchEngineCard(
   searchQuery: String,
   indexedBooks: List<IndexedBookInfo>,
   selectedBookTitleFilter: String?,
+  selectedGenerationFilter: String?,
   citationSearchSummary: CitationSearchSummary?,
   isWakingServer: Boolean,
   isSearchLoading: Boolean,
   onSearchQueryChange: (String) -> Unit,
   onSearchSubmit: (String) -> Unit,
   onBookFilterSelected: (String?) -> Unit,
+  onGenerationFilterChange: (String?) -> Unit,
   onRefreshSearch: () -> Unit,
   onRefreshIndexedBooks: () -> Unit,
   language: Language,
   modifier: Modifier = Modifier
 ) {
-  var dropdownExpanded by remember { mutableStateOf(false) }
+  var bookMenuExpanded by remember { mutableStateOf(false) }
+  var eraMenuExpanded by remember { mutableStateOf(false) }
 
   val totalIndexedEntries = remember(indexedBooks) {
     indexedBooks.sumOf { it.totalEntries }
@@ -440,182 +453,32 @@ fun EpubSearchEngineCard(
   val selectedBookInfo = remember(indexedBooks, selectedBookTitleFilter) {
     indexedBooks.find { it.bookTitle == selectedBookTitleFilter }
   }
-  val dropdownLabel = when {
-    selectedBookInfo != null -> {
-      val vols = if (selectedBookInfo.volumes.isNotEmpty()) {
-        " • Vols ${selectedBookInfo.volumes.joinToString(",")}"
-      } else ""
-      "${selectedBookInfo.bookTitle} (${selectedBookInfo.totalEntries}$vols)"
-    }
-    indexedBooks.isEmpty() -> {
-      if (language == Language.ARABIC)
-        "جميع الكتب المفهرسة (لا توجد كتب مفهرسة بعد)"
-      else
-        "All Indexed Books (0 books in Neon DB)"
-    }
-    else -> {
-      if (language == Language.ARABIC)
-        "جميع الكتب المفهرسة (${indexedBooks.size} كتب • $totalIndexedEntries ترجمة)"
-      else
-        "All Indexed Books (${indexedBooks.size} books • $totalIndexedEntries entries)"
-    }
+  val bookChipText = when {
+    selectedBookInfo != null -> selectedBookInfo.bookTitle
+    language == Language.ARABIC -> "الكتب (${indexedBooks.size})"
+    else -> "Books (${indexedBooks.size})"
+  }
+  val eraChipText = when (selectedGenerationFilter) {
+    "Tabi'i" -> if (language == Language.ARABIC) "التابعون" else "Tabi'i"
+    "Tabi' al-Tabi'in" -> if (language == Language.ARABIC) "أتباع التابعين" else "Tabi' al-Tabi'in"
+    else -> if (language == Language.ARABIC) "كل الطبقات" else "All Eras"
   }
 
-  Card(
+  Surface(
     modifier = modifier
       .fillMaxWidth()
       .testTag("epub_search_engine_card"),
-    colors = CardDefaults.cardColors(
-      containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f)
-    ),
+    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f),
     shape = RoundedCornerShape(14.dp),
     border = CardDefaults.outlinedCardBorder()
   ) {
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(12.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp)
+        .padding(horizontal = 10.dp, vertical = 8.dp),
+      verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-      ) {
-        Row(
-          verticalAlignment = Alignment.CenterVertically,
-          horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-          Icon(
-            Icons.Default.FindInPage,
-            contentDescription = null,
-            tint = ElegantGold,
-            modifier = Modifier.size(18.dp)
-          )
-          Text(
-            text = if (language == Language.ARABIC) "محرك بحث كتب الرجال (EPUB)" else "Deterministic Rijal Search",
-            style = MaterialTheme.typography.titleSmall,
-            fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
-          )
-        }
-        Box(
-          modifier = Modifier
-            .clip(RoundedCornerShape(4.dp))
-            .background(VerifiedEmerald.copy(alpha = 0.15f))
-            .border(0.8.dp, VerifiedEmerald.copy(alpha = 0.4f), RoundedCornerShape(4.dp))
-            .padding(horizontal = 6.dp, vertical = 2.dp)
-        ) {
-          Text(
-            text = "Neon SQL • Zero AI",
-            style = MaterialTheme.typography.labelSmall,
-            color = VerifiedEmerald,
-            fontWeight = FontWeight.Bold,
-            fontSize = 10.sp
-          )
-        }
-      }
-
-      // Dynamic Book Selector Dropdown (fed strictly by GET /api/v1/books/indexed)
-      Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(6.dp)
-      ) {
-        ExposedDropdownMenuBox(
-          expanded = dropdownExpanded,
-          onExpandedChange = { dropdownExpanded = !dropdownExpanded },
-          modifier = Modifier.weight(1f)
-        ) {
-          OutlinedTextField(
-            value = dropdownLabel,
-            onValueChange = {},
-            readOnly = true,
-            singleLine = true,
-            label = {
-              Text(
-                text = if (language == Language.ARABIC) "الكتاب المفهرس" else "Indexed Book Filter",
-                style = MaterialTheme.typography.labelSmall
-              )
-            },
-            trailingIcon = {
-              ExposedDropdownMenuDefaults.TrailingIcon(expanded = dropdownExpanded)
-            },
-            modifier = Modifier
-              .menuAnchor(MenuAnchorType.PrimaryNotEditable)
-              .fillMaxWidth()
-              .testTag("indexed_book_filter_dropdown"),
-            textStyle = MaterialTheme.typography.bodySmall,
-            shape = RoundedCornerShape(10.dp)
-          )
-
-          ExposedDropdownMenu(
-            expanded = dropdownExpanded,
-            onDismissRequest = { dropdownExpanded = false }
-          ) {
-            DropdownMenuItem(
-              text = {
-                Column {
-                  Text(
-                    text = if (language == Language.ARABIC) "جميع الكتب المفهرسة" else "All Indexed Books",
-                    fontWeight = if (selectedBookTitleFilter == null) FontWeight.Bold else FontWeight.Normal
-                  )
-                  Text(
-                    text = "${indexedBooks.size} books • $totalIndexedEntries entries in Neon DB",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
-                  )
-                }
-              },
-              onClick = {
-                dropdownExpanded = false
-                onBookFilterSelected(null)
-              },
-              modifier = Modifier.testTag("book_filter_option_all")
-            )
-
-            indexedBooks.forEach { book ->
-              val isSelected = book.bookTitle == selectedBookTitleFilter
-              DropdownMenuItem(
-                text = {
-                  Column {
-                    Text(
-                      text = book.bookTitle,
-                      fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
-                      color = if (isSelected) ElegantGold else MaterialTheme.colorScheme.onSurface
-                    )
-                    Text(
-                      text = "Vols: ${book.volumes.joinToString(", ").ifBlank { "1" }} • ${book.totalEntries} entries",
-                      style = MaterialTheme.typography.labelSmall,
-                      color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                  }
-                },
-                onClick = {
-                  dropdownExpanded = false
-                  onBookFilterSelected(book.bookTitle)
-                },
-                modifier = Modifier.testTag("book_filter_option_${book.bookTitle.hashCode()}")
-              )
-            }
-          }
-        }
-
-        IconButton(
-          onClick = onRefreshIndexedBooks,
-          modifier = Modifier
-            .size(48.dp)
-            .testTag("btn_refresh_indexed_books")
-        ) {
-          Icon(
-            Icons.Default.Refresh,
-            contentDescription = "Refresh indexed books",
-            tint = ElegantGold
-          )
-        }
-      }
-
-      // Search Input with IME Search Action & Submit Button
+      // Compact Single-Row Search Bar
       OutlinedTextField(
         value = searchQuery,
         onValueChange = onSearchQueryChange,
@@ -625,14 +488,21 @@ fun EpubSearchEngineCard(
         placeholder = {
           Text(
             text = if (language == Language.ARABIC)
-              "اكتب اسم الراوي (مثل: مالك بن أنس أو سفيان)..."
+              "ابحث عن راوٍ (مثل: علي، مالك بن أنس)..."
             else
-              "Search narrator name in Arabic (e.g., مالك بن أنس)...",
-            style = MaterialTheme.typography.bodySmall
+              "Search narrator (e.g. Ali, مالك بن أنس)...",
+            style = MaterialTheme.typography.bodySmall,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
           )
         },
         leadingIcon = {
-          Icon(Icons.Default.PersonSearch, contentDescription = null, tint = ElegantGold)
+          Icon(
+            Icons.Default.PersonSearch,
+            contentDescription = null,
+            tint = ElegantGold,
+            modifier = Modifier.size(20.dp)
+          )
         },
         trailingIcon = {
           if (searchQuery.isNotEmpty()) {
@@ -640,22 +510,27 @@ fun EpubSearchEngineCard(
               IconButton(
                 onClick = { onSearchSubmit(searchQuery) },
                 modifier = Modifier
-                  .size(48.dp)
+                  .size(44.dp)
                   .testTag("btn_epub_search_submit")
               ) {
                 Icon(
                   Icons.AutoMirrored.Filled.ArrowForward,
                   contentDescription = "Run search",
-                  tint = ElegantGold
+                  tint = ElegantGold,
+                  modifier = Modifier.size(20.dp)
                 )
               }
               IconButton(
                 onClick = { onSearchQueryChange("") },
                 modifier = Modifier
-                  .size(48.dp)
+                  .size(44.dp)
                   .testTag("btn_epub_search_clear")
               ) {
-                Icon(Icons.Default.Clear, contentDescription = "Clear search")
+                Icon(
+                  Icons.Default.Clear,
+                  contentDescription = "Clear search",
+                  modifier = Modifier.size(18.dp)
+                )
               }
             }
           }
@@ -667,13 +542,282 @@ fun EpubSearchEngineCard(
           }
         ),
         singleLine = true,
-        shape = RoundedCornerShape(10.dp)
+        textStyle = MaterialTheme.typography.bodyMedium,
+        shape = RoundedCornerShape(12.dp)
       )
+
+      // Compact Single Horizontal Controls & Telemetry Row (fits cleanly on phones and tablets)
+      LazyRow(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalAlignment = Alignment.CenterVertically
+      ) {
+        // Book Filter Pill Dropdown
+        item(key = "ctrl_book_filter") {
+          Box {
+            Surface(
+              onClick = { bookMenuExpanded = true },
+              shape = RoundedCornerShape(8.dp),
+              color = if (selectedBookTitleFilter != null) ElegantGold.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surface,
+              border = BorderStroke(
+                1.dp,
+                if (selectedBookTitleFilter != null) ElegantGold.copy(alpha = 0.6f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+              ),
+              modifier = Modifier
+                .heightIn(min = 36.dp)
+                .testTag("indexed_book_filter_dropdown")
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+              ) {
+                Icon(
+                  Icons.AutoMirrored.Filled.MenuBook,
+                  contentDescription = null,
+                  tint = ElegantGold,
+                  modifier = Modifier.size(14.dp)
+                )
+                Text(
+                  text = bookChipText,
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  softWrap = false,
+                  overflow = TextOverflow.Ellipsis
+                )
+                Icon(
+                  Icons.Default.ArrowDropDown,
+                  contentDescription = "Select book filter",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(16.dp)
+                )
+              }
+            }
+
+            DropdownMenu(
+              expanded = bookMenuExpanded,
+              onDismissRequest = { bookMenuExpanded = false }
+            ) {
+              DropdownMenuItem(
+                text = {
+                  Column {
+                    Text(
+                      text = if (language == Language.ARABIC) "جميع الكتب المفهرسة" else "All Indexed Books",
+                      fontWeight = if (selectedBookTitleFilter == null) FontWeight.Bold else FontWeight.Normal
+                    )
+                    Text(
+                      text = "${indexedBooks.size} books • $totalIndexedEntries entries",
+                      style = MaterialTheme.typography.labelSmall,
+                      color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                  }
+                },
+                onClick = {
+                  bookMenuExpanded = false
+                  onBookFilterSelected(null)
+                },
+                modifier = Modifier.testTag("book_filter_option_all")
+              )
+
+              indexedBooks.forEach { book ->
+                val isSelected = book.bookTitle == selectedBookTitleFilter
+                DropdownMenuItem(
+                  text = {
+                    Column {
+                      Text(
+                        text = book.bookTitle,
+                        fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Normal,
+                        color = if (isSelected) ElegantGold else MaterialTheme.colorScheme.onSurface
+                      )
+                      Text(
+                        text = "Vols: ${book.volumes.joinToString(", ").ifBlank { "1" }} • ${book.totalEntries} entries",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                      )
+                    }
+                  },
+                  onClick = {
+                    bookMenuExpanded = false
+                    onBookFilterSelected(book.bookTitle)
+                  },
+                  modifier = Modifier.testTag("book_filter_option_${book.bookTitle.hashCode()}")
+                )
+              }
+
+              HorizontalDivider()
+              DropdownMenuItem(
+                text = {
+                  Text(
+                    text = if (language == Language.ARABIC) "تحديث قائمة الكتب" else "Refresh Indexed Books",
+                    color = ElegantGold,
+                    fontWeight = FontWeight.SemiBold
+                  )
+                },
+                leadingIcon = {
+                  Icon(Icons.Default.Refresh, contentDescription = null, tint = ElegantGold, modifier = Modifier.size(16.dp))
+                },
+                onClick = {
+                  bookMenuExpanded = false
+                  onRefreshIndexedBooks()
+                },
+                modifier = Modifier.testTag("btn_refresh_indexed_books")
+              )
+            }
+          }
+        }
+
+        // Era / Generation Pill Dropdown
+        item(key = "ctrl_era_filter") {
+          Box {
+            Surface(
+              onClick = { eraMenuExpanded = true },
+              shape = RoundedCornerShape(8.dp),
+              color = if (selectedGenerationFilter != null) VerifiedEmerald.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surface,
+              border = BorderStroke(
+                1.dp,
+                if (selectedGenerationFilter != null) VerifiedEmerald.copy(alpha = 0.55f) else MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)
+              ),
+              modifier = Modifier
+                .heightIn(min = 36.dp)
+                .testTag("filter_gen_dropdown")
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+              ) {
+                Icon(
+                  Icons.Default.FilterList,
+                  contentDescription = null,
+                  tint = if (selectedGenerationFilter != null) VerifiedEmerald else ElegantGold,
+                  modifier = Modifier.size(14.dp)
+                )
+                Text(
+                  text = eraChipText,
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.SemiBold,
+                  color = MaterialTheme.colorScheme.onSurface,
+                  maxLines = 1,
+                  softWrap = false
+                )
+                Icon(
+                  Icons.Default.ArrowDropDown,
+                  contentDescription = "Select era",
+                  tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                  modifier = Modifier.size(16.dp)
+                )
+              }
+            }
+
+            DropdownMenu(
+              expanded = eraMenuExpanded,
+              onDismissRequest = { eraMenuExpanded = false }
+            ) {
+              DropdownMenuItem(
+                text = { Text(AppStrings.allGenerations(language)) },
+                onClick = {
+                  eraMenuExpanded = false
+                  onGenerationFilterChange(null)
+                },
+                modifier = Modifier.testTag("filter_gen_all")
+              )
+              DropdownMenuItem(
+                text = { Text(if (language == Language.ARABIC) "التابعون" else "Tabi'i") },
+                onClick = {
+                  eraMenuExpanded = false
+                  onGenerationFilterChange("Tabi'i")
+                },
+                modifier = Modifier.testTag("filter_gen_tabii")
+              )
+              DropdownMenuItem(
+                text = { Text(if (language == Language.ARABIC) "أتباع التابعين" else "Tabi' al-Tabi'in") },
+                onClick = {
+                  eraMenuExpanded = false
+                  onGenerationFilterChange("Tabi' al-Tabi'in")
+                },
+                modifier = Modifier.testTag("filter_gen_tabi_tabiin")
+              )
+            }
+          }
+        }
+
+        // Compact Single-Line Telemetry Pill (never wraps awkwardly)
+        if (citationSearchSummary != null) {
+          item(key = "ctrl_telemetry") {
+            val latencyStr = String.format(Locale.US, "%.0fms", citationSearchSummary.executionTimeMs)
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = MaterialTheme.colorScheme.surface,
+              border = BorderStroke(1.dp, VerifiedEmerald.copy(alpha = 0.4f)),
+              modifier = Modifier
+                .heightIn(min = 36.dp)
+                .testTag("search_telemetry_bar")
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp)
+              ) {
+                Icon(
+                  imageVector = if (citationSearchSummary.fromOfflineCache) Icons.Default.OfflineBolt else Icons.Default.CloudDone,
+                  contentDescription = null,
+                  tint = if (citationSearchSummary.fromOfflineCache) ElegantGold else VerifiedEmerald,
+                  modifier = Modifier.size(13.dp)
+                )
+                Text(
+                  text = "${citationSearchSummary.totalCount} exact • $latencyStr",
+                  style = MaterialTheme.typography.labelSmall,
+                  fontWeight = FontWeight.Bold,
+                  color = VerifiedEmerald,
+                  maxLines = 1,
+                  softWrap = false
+                )
+              }
+            }
+          }
+
+          item(key = "ctrl_refresh_search") {
+            Surface(
+              onClick = onRefreshSearch,
+              shape = RoundedCornerShape(8.dp),
+              color = ElegantGold.copy(alpha = 0.14f),
+              border = BorderStroke(1.dp, ElegantGold.copy(alpha = 0.45f)),
+              modifier = Modifier
+                .heightIn(min = 36.dp)
+                .testTag("btn_force_refresh_search")
+            ) {
+              Row(
+                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+              ) {
+                Icon(
+                  Icons.Default.Refresh,
+                  contentDescription = "Refresh search",
+                  tint = ElegantGold,
+                  modifier = Modifier.size(14.dp)
+                )
+                Text(
+                  text = if (language == Language.ARABIC) "تحديث" else "Sync",
+                  style = MaterialTheme.typography.labelSmall,
+                  color = ElegantGold,
+                  fontWeight = FontWeight.Bold,
+                  maxLines = 1,
+                  softWrap = false
+                )
+              }
+            }
+          }
+        }
+      }
 
       if (isSearchLoading) {
         LinearProgressIndicator(
           modifier = Modifier
             .fillMaxWidth()
+            .height(3.dp)
             .testTag("search_loading_progress"),
           color = ElegantGold
         )
@@ -690,80 +834,25 @@ fun EpubSearchEngineCard(
           border = BorderStroke(1.dp, ElegantGold.copy(alpha = 0.45f))
         ) {
           Row(
-            modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(10.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
           ) {
             CircularProgressIndicator(
-              modifier = Modifier.size(16.dp),
+              modifier = Modifier.size(14.dp),
               strokeWidth = 2.dp,
               color = ElegantGold
             )
             Text(
               text = if (language == Language.ARABIC)
-                "جاري إيقاظ خادم البحث وقاعدة بيانات Neon (قد يستغرق بضع ثوانٍ)..."
+                "جاري إيقاظ خادم البحث..."
               else
-                "Waking search server and Neon database (Render cold start)...",
+                "Waking Neon search server...",
               style = MaterialTheme.typography.labelSmall,
               color = ElegantGold,
-              fontWeight = FontWeight.SemiBold
-            )
-          }
-        }
-      }
-
-      // Live Telemetry Bar (Total count, ms latency, Offline Cache vs Live Neon DB, Refresh)
-      if (citationSearchSummary != null) {
-        Row(
-          modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .padding(horizontal = 10.dp, vertical = 6.dp)
-            .testTag("search_telemetry_bar"),
-          horizontalArrangement = Arrangement.SpaceBetween,
-          verticalAlignment = Alignment.CenterVertically
-        ) {
-          Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-            modifier = Modifier.weight(1f)
-          ) {
-            Icon(
-              imageVector = if (citationSearchSummary.fromOfflineCache) Icons.Default.OfflineBolt else Icons.Default.CloudDone,
-              contentDescription = null,
-              tint = if (citationSearchSummary.fromOfflineCache) ElegantGold else VerifiedEmerald,
-              modifier = Modifier.size(15.dp)
-            )
-            val latencyStr = String.format(Locale.US, "%.1f ms", citationSearchSummary.executionTimeMs)
-            val sourceLabel = if (citationSearchSummary.fromOfflineCache) "Offline Cache" else "Live Neon DB"
-            Text(
-              text = "${citationSearchSummary.totalCount} results • $latencyStr • $sourceLabel",
-              style = MaterialTheme.typography.labelSmall,
-              color = MaterialTheme.colorScheme.onSurface,
+              fontWeight = FontWeight.SemiBold,
               maxLines = 1,
               overflow = TextOverflow.Ellipsis
-            )
-          }
-
-          TextButton(
-            onClick = onRefreshSearch,
-            modifier = Modifier
-              .heightIn(min = 48.dp)
-              .testTag("btn_force_refresh_search")
-          ) {
-            Icon(
-              Icons.Default.Refresh,
-              contentDescription = "Refresh from Neon",
-              tint = ElegantGold,
-              modifier = Modifier.size(15.dp)
-            )
-            Spacer(modifier = Modifier.width(4.dp))
-            Text(
-              text = if (language == Language.ARABIC) "تحديث" else "Refresh",
-              style = MaterialTheme.typography.labelSmall,
-              color = ElegantGold,
-              fontWeight = FontWeight.Bold
             )
           }
         }
@@ -789,61 +878,22 @@ fun NarratorSearchHeader(
   onRefreshIndexedBooks: () -> Unit,
   onGenerationFilterChange: (String?) -> Unit
 ) {
-  Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-    EpubSearchEngineCard(
-      searchQuery = searchQuery,
-      indexedBooks = indexedBooks,
-      selectedBookTitleFilter = selectedBookTitleFilter,
-      citationSearchSummary = citationSearchSummary,
-      isWakingServer = isWakingServer,
-      isSearchLoading = isSearchLoading,
-      onSearchQueryChange = onSearchQueryChange,
-      onSearchSubmit = onSearchSubmit,
-      onBookFilterSelected = onBookFilterSelected,
-      onRefreshSearch = onRefreshSearch,
-      onRefreshIndexedBooks = onRefreshIndexedBooks,
-      language = language
-    )
-
-    LazyRow(
-      horizontalArrangement = Arrangement.spacedBy(6.dp)
-    ) {
-      item {
-        FilterChip(
-          selected = selectedGenerationFilter == null,
-          onClick = { onGenerationFilterChange(null) },
-          label = { Text(AppStrings.allGenerations(language), style = MaterialTheme.typography.labelSmall) },
-          modifier = Modifier.testTag("filter_gen_all")
-        )
-      }
-      item {
-        FilterChip(
-          selected = selectedGenerationFilter == "Tabi'i",
-          onClick = { onGenerationFilterChange("Tabi'i") },
-          label = {
-            Text(
-              if (language == Language.ARABIC) "التابعون" else "Tabi'i",
-              style = MaterialTheme.typography.labelSmall
-            )
-          },
-          modifier = Modifier.testTag("filter_gen_tabii")
-        )
-      }
-      item {
-        FilterChip(
-          selected = selectedGenerationFilter == "Tabi' al-Tabi'in",
-          onClick = { onGenerationFilterChange("Tabi' al-Tabi'in") },
-          label = {
-            Text(
-              if (language == Language.ARABIC) "أتباع التابعين" else "Tabi' al-Tabi'in",
-              style = MaterialTheme.typography.labelSmall
-            )
-          },
-          modifier = Modifier.testTag("filter_gen_tabi_tabiin")
-        )
-      }
-    }
-  }
+  EpubSearchEngineCard(
+    searchQuery = searchQuery,
+    indexedBooks = indexedBooks,
+    selectedBookTitleFilter = selectedBookTitleFilter,
+    selectedGenerationFilter = selectedGenerationFilter,
+    citationSearchSummary = citationSearchSummary,
+    isWakingServer = isWakingServer,
+    isSearchLoading = isSearchLoading,
+    onSearchQueryChange = onSearchQueryChange,
+    onSearchSubmit = onSearchSubmit,
+    onBookFilterSelected = onBookFilterSelected,
+    onGenerationFilterChange = onGenerationFilterChange,
+    onRefreshSearch = onRefreshSearch,
+    onRefreshIndexedBooks = onRefreshIndexedBooks,
+    language = language
+  )
 }
 
 @Composable
@@ -852,6 +902,7 @@ private fun SearchResultsFeed(
   primaryBiographies: List<CitationResult>,
   scholarlyMentions: List<CitationResult>,
   citationSearchSummary: CitationSearchSummary?,
+  activeQuery: String,
   indexedBooks: List<IndexedBookInfo>,
   narrators: List<Narrator>,
   selectedNarratorId: String?,
@@ -950,10 +1001,10 @@ private fun SearchResultsFeed(
 
   Column(
     modifier = modifier,
-    verticalArrangement = Arrangement.spacedBy(10.dp)
+    verticalArrangement = Arrangement.spacedBy(8.dp)
   ) {
     if (hasCitations) {
-      // Two-Tab Result View: Primary Biographies (ترجمة الراوي) vs Mentions (ذكره في التراجم)
+      // Sleek Single-Line Two-Tab Bar: Biographies vs Mentions
       Surface(
         shape = RoundedCornerShape(10.dp),
         color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f),
@@ -976,26 +1027,17 @@ private fun SearchResultsFeed(
             selected = activeTabIndex == 0,
             onClick = { activeTabIndex = 0 },
             modifier = Modifier
-              .heightIn(min = 48.dp)
+              .height(42.dp)
               .testTag("tab_primary_biographies"),
             text = {
-              Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                  text = if (language == Language.ARABIC) "ترجمة الراوي ($primaryCount)" else "Primary Biographies ($primaryCount)",
-                  style = MaterialTheme.typography.labelMedium,
-                  fontWeight = if (activeTabIndex == 0) FontWeight.Bold else FontWeight.Medium,
-                  color = if (activeTabIndex == 0) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis
-                )
-                if (language != Language.ARABIC) {
-                  Text(
-                    text = "ترجمة الراوي",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (activeTabIndex == 0) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant
-                  )
-                }
-              }
+              Text(
+                text = if (language == Language.ARABIC) "ترجمة الراوي ($primaryCount)" else "Biographies ($primaryCount)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (activeTabIndex == 0) FontWeight.Bold else FontWeight.Medium,
+                color = if (activeTabIndex == 0) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
             }
           )
 
@@ -1003,26 +1045,17 @@ private fun SearchResultsFeed(
             selected = activeTabIndex == 1,
             onClick = { activeTabIndex = 1 },
             modifier = Modifier
-              .heightIn(min = 48.dp)
+              .height(42.dp)
               .testTag("tab_scholarly_mentions"),
             text = {
-              Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                Text(
-                  text = if (language == Language.ARABIC) "ذكره في التراجم ($mentionsCount)" else "Mentions ($mentionsCount)",
-                  style = MaterialTheme.typography.labelMedium,
-                  fontWeight = if (activeTabIndex == 1) FontWeight.Bold else FontWeight.Medium,
-                  color = if (activeTabIndex == 1) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant,
-                  maxLines = 1,
-                  overflow = TextOverflow.Ellipsis
-                )
-                if (language != Language.ARABIC) {
-                  Text(
-                    text = "ذكره في التراجم",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (activeTabIndex == 1) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant
-                  )
-                }
-              }
+              Text(
+                text = if (language == Language.ARABIC) "ذكره في التراجم ($mentionsCount)" else "Mentions ($mentionsCount)",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (activeTabIndex == 1) FontWeight.Bold else FontWeight.Medium,
+                color = if (activeTabIndex == 1) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+              )
             }
           )
         }
@@ -1068,6 +1101,7 @@ private fun SearchResultsFeed(
           items(displayedCitations, key = { "citation_${it.id}_${it.matchScope}" }) { citation ->
             CitationResultCard(
               citation = citation,
+              activeQuery = citation.matchedQueryTerm ?: activeQuery,
               isSelected = citation.id == selectedCitationId,
               language = language,
               onClick = { onCitationSelected(citation) }
@@ -1106,6 +1140,7 @@ private fun SearchResultsFeed(
 @Composable
 fun CitationResultCard(
   citation: CitationResult,
+  activeQuery: String = "",
   isSelected: Boolean,
   language: Language,
   onClick: () -> Unit
@@ -1114,12 +1149,35 @@ fun CitationResultCard(
   val clipboardManager = LocalClipboardManager.current
   val copyScope = rememberCoroutineScope()
   var isCopied by remember(citation.id) { mutableStateOf(false) }
-  val provenance = remember(citation) { formatProvenanceHeader(citation) }
+
+  val dualPages = remember(citation.page, citation.printedPage, citation.epubPage, citation.bodyDisplay) {
+    NarratorSearchAccuracy.resolveDualPages(
+      page = citation.page,
+      bodyDisplay = citation.bodyDisplay,
+      explicitPrintedPage = citation.printedPage,
+      explicitEpubPage = citation.epubPage
+    )
+  }
+  val highlightQuery = citation.matchedQueryTerm?.takeIf { it.isNotBlank() } ?: activeQuery
+  val excerptText = remember(citation.id, citation.matchedExcerpt, citation.bodyDisplay, highlightQuery) {
+    citation.matchedExcerpt?.takeIf { it.isNotBlank() }
+      ?: NarratorSearchAccuracy.extractMatchedExcerpt(
+        headingDisplay = citation.headingDisplay,
+        bodyDisplay = citation.bodyDisplay,
+        normalizedArabicQuery = NarratorSearchAccuracy.resolveEffectiveArabicQuery(highlightQuery)
+      )
+  }
   val gradings = remember(citation.id, citation.extractedGradings, citation.bodyDisplay) {
     citation.extractedGradings.ifEmpty { extractVerbatimGradingsLocal(citation.bodyDisplay) }
   }
-  val highlightedBody = remember(citation.bodyDisplay, gradings) {
-    buildHighlightedArabicText(citation.bodyDisplay, gradings)
+  val excerptGradings = remember(excerptText) {
+    extractVerbatimGradingsLocal(excerptText)
+  }
+  val highlightedHeading = remember(citation.headingDisplay, highlightQuery) {
+    buildHighlightedArabicText(citation.headingDisplay, emptyList(), queryToHighlight = highlightQuery)
+  }
+  val highlightedExcerpt = remember(excerptText, excerptGradings, highlightQuery) {
+    buildHighlightedArabicText(excerptText, excerptGradings, queryToHighlight = highlightQuery)
   }
   val hasValidDriveUrl = remember(citation.driveUrl) {
     val u = citation.driveUrl?.trim().orEmpty()
@@ -1150,27 +1208,27 @@ fun CitationResultCard(
     Column(
       modifier = Modifier
         .fillMaxWidth()
-        .padding(14.dp),
-      verticalArrangement = Arrangement.spacedBy(10.dp)
+        .padding(12.dp),
+      verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-      // Exact Provenance Header + Match Scope Badge
+      // Book Title + Scope Badge
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
         Text(
-          text = provenance,
-          style = MaterialTheme.typography.labelSmall,
+          text = citation.bookTitle,
+          style = MaterialTheme.typography.labelMedium,
           fontWeight = FontWeight.Bold,
           color = ElegantGold,
-          maxLines = 2,
+          maxLines = 1,
           overflow = TextOverflow.Ellipsis,
           modifier = Modifier
             .weight(1f)
             .testTag("citation_provenance_${citation.id}")
         )
-        Spacer(modifier = Modifier.width(8.dp))
+        Spacer(modifier = Modifier.width(6.dp))
         val isPrimary = citation.matchScope == "primary_biography"
         val scopeColor = if (isPrimary) VerifiedEmerald else ElegantGold
         Surface(
@@ -1182,8 +1240,71 @@ fun CitationResultCard(
             style = MaterialTheme.typography.labelSmall,
             fontWeight = FontWeight.Bold,
             color = scopeColor,
+            maxLines = 1,
+            softWrap = false,
             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
           )
+        }
+      }
+
+      // Dual Page Provenance Strip: Printed Page + EPUB Page + Volume + Entry #
+      FlowRow(
+        modifier = Modifier
+          .fillMaxWidth()
+          .testTag("citation_dual_pages_${citation.id}"),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+      ) {
+        Surface(
+          shape = RoundedCornerShape(6.dp),
+          color = ElegantGold.copy(alpha = 0.14f),
+          border = BorderStroke(0.8.dp, ElegantGold.copy(alpha = 0.45f))
+        ) {
+          Text(
+            text = if (language == Language.ARABIC) "ص المطبوع: ${dualPages.printedPage}" else "Printed p. ${dualPages.printedPage}",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = ElegantGold,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+          )
+        }
+        Surface(
+          shape = RoundedCornerShape(6.dp),
+          color = VerifiedEmerald.copy(alpha = 0.14f),
+          border = BorderStroke(0.8.dp, VerifiedEmerald.copy(alpha = 0.45f))
+        ) {
+          Text(
+            text = if (language == Language.ARABIC) "صفحة EPUB: ${dualPages.epubPage}" else "EPUB p. ${dualPages.epubPage}",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold,
+            color = VerifiedEmerald,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+          )
+        }
+        Surface(
+          shape = RoundedCornerShape(6.dp),
+          color = MaterialTheme.colorScheme.surfaceVariant
+        ) {
+          Text(
+            text = if (language == Language.ARABIC) "ج ${citation.volume}" else "Vol. ${citation.volume}",
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontWeight = FontWeight.SemiBold,
+            modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+          )
+        }
+        citation.entryNo?.trim()?.takeIf { it.isNotEmpty() }?.let { entry ->
+          Surface(
+            shape = RoundedCornerShape(6.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant
+          ) {
+            Text(
+              text = "#$entry",
+              style = MaterialTheme.typography.labelSmall,
+              color = MaterialTheme.colorScheme.onSurfaceVariant,
+              modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+            )
+          }
         }
       }
 
@@ -1193,35 +1314,43 @@ fun CitationResultCard(
         language = language
       )
 
-      // Verbatim Arabic Heading + Highlighted Body in RTL Serif
+      // Verbatim Arabic Heading + Highlighted Matched Page Excerpt in RTL Serif
       CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
         Column(
           modifier = Modifier.fillMaxWidth(),
-          verticalArrangement = Arrangement.spacedBy(6.dp)
+          verticalArrangement = Arrangement.spacedBy(5.dp)
         ) {
           Text(
-            text = citation.headingDisplay,
-            style = MaterialTheme.typography.titleMedium.copy(
+            text = highlightedHeading,
+            style = MaterialTheme.typography.titleSmall.copy(
               fontFamily = FontFamily.Serif,
-              lineHeight = 28.sp
+              fontSize = 17.sp,
+              lineHeight = 26.sp
             ),
             fontWeight = FontWeight.Bold,
             color = MaterialTheme.colorScheme.onSurface
           )
-          Text(
-            text = highlightedBody,
-            style = MaterialTheme.typography.bodyMedium.copy(
-              fontFamily = FontFamily.Serif,
-              lineHeight = 26.sp
-            ),
-            color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 6,
-            overflow = TextOverflow.Ellipsis
-          )
+          Surface(
+            shape = RoundedCornerShape(10.dp),
+            color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f),
+            modifier = Modifier.fillMaxWidth()
+          ) {
+            Text(
+              text = highlightedExcerpt,
+              style = MaterialTheme.typography.bodyMedium.copy(
+                fontFamily = FontFamily.Serif,
+                lineHeight = 25.sp
+              ),
+              color = MaterialTheme.colorScheme.onSurface,
+              maxLines = 5,
+              overflow = TextOverflow.Ellipsis,
+              modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+            )
+          }
         }
       }
 
-      // 100% Offline On-Demand ML Kit Translation (English LTR & Urdu RTL) below primary Arabic citation
+      // 100% Offline On-Demand ML Kit Translation below primary Arabic citation
       val citationArabicSource = remember(citation.headingDisplay, citation.bodyDisplay) {
         listOf(citation.headingDisplay.trim(), citation.bodyDisplay.trim())
           .filter { it.isNotEmpty() }
@@ -1235,16 +1364,18 @@ fun CitationResultCard(
         )
       }
 
-      // Footer Actions: View Full Biography + Copy + Open Drive Source
+      // Footer Actions: Tap hint + Copy (with Printed & EPUB page) + Open Drive Source
       Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
         verticalAlignment = Alignment.CenterVertically
       ) {
         Text(
-          text = if (language == Language.ARABIC) "اضغط لعرض النص الكامل وملخص الجرح والتعديل" else "Tap for full biography & grading summary",
+          text = if (language == Language.ARABIC) "اضغط للنص الكامل للصفحة" else "Tap for full page text",
           style = MaterialTheme.typography.labelSmall,
           color = MaterialTheme.colorScheme.onSurfaceVariant,
+          maxLines = 1,
+          overflow = TextOverflow.Ellipsis,
           modifier = Modifier.weight(1f)
         )
 
@@ -1262,7 +1393,7 @@ fun CitationResultCard(
               }
             },
             modifier = Modifier
-              .heightIn(min = 48.dp)
+              .heightIn(min = 40.dp)
               .testTag("citation_copy_btn_${citation.id}"),
             border = BorderStroke(
               1.dp,
@@ -1273,9 +1404,9 @@ fun CitationResultCard(
               imageVector = if (isCopied) Icons.Default.Check else Icons.Default.ContentCopy,
               contentDescription = if (language == Language.ARABIC) "نسخ النص مع المرجع" else "Copy citation with reference",
               tint = if (isCopied) VerifiedEmerald else MaterialTheme.colorScheme.onSurfaceVariant,
-              modifier = Modifier.size(16.dp)
+              modifier = Modifier.size(15.dp)
             )
-            Spacer(modifier = Modifier.width(6.dp))
+            Spacer(modifier = Modifier.width(5.dp))
             Text(
               text = when {
                 isCopied && language == Language.ARABIC -> "تم النسخ"
@@ -1293,7 +1424,7 @@ fun CitationResultCard(
             OutlinedButton(
               onClick = { openValidatedExternalUrl(context, citation.driveUrl) },
               modifier = Modifier
-                .heightIn(min = 48.dp)
+                .heightIn(min = 40.dp)
                 .testTag("citation_drive_btn_${citation.id}"),
               border = BorderStroke(1.dp, ElegantGold.copy(alpha = 0.6f))
             ) {
@@ -1301,11 +1432,11 @@ fun CitationResultCard(
                 Icons.AutoMirrored.Filled.OpenInNew,
                 contentDescription = "Open Drive Source",
                 tint = ElegantGold,
-                modifier = Modifier.size(16.dp)
+                modifier = Modifier.size(15.dp)
               )
-              Spacer(modifier = Modifier.width(6.dp))
+              Spacer(modifier = Modifier.width(4.dp))
               Text(
-                text = if (language == Language.ARABIC) "فتح المصدر" else "Open Drive Source",
+                text = if (language == Language.ARABIC) "المصدر" else "Source",
                 style = MaterialTheme.typography.labelSmall,
                 color = ElegantGold,
                 fontWeight = FontWeight.Bold
@@ -1321,13 +1452,14 @@ fun CitationResultCard(
 @Composable
 fun CitationDetailScreen(
   citation: CitationResult,
+  activeQuery: String = "",
   language: Language,
   onBack: () -> Unit
 ) {
   Column(
     modifier = Modifier
       .fillMaxSize()
-      .padding(horizontal = 16.dp, vertical = 10.dp)
+      .padding(horizontal = 12.dp, vertical = 8.dp)
   ) {
     Row(
       modifier = Modifier.fillMaxWidth(),
@@ -1347,15 +1479,18 @@ fun CitationDetailScreen(
         )
       }
       Text(
-        text = if (language == Language.ARABIC) "تفاصيل الترجمة والمصدر المسند" else "Verbatim Citation & Jarh wa Ta'dil",
+        text = if (language == Language.ARABIC) "تفاصيل الصفحة والمصدر المسند" else "Page Text & Verified Reference",
         style = MaterialTheme.typography.titleMedium,
         fontWeight = FontWeight.Bold,
-        color = MaterialTheme.colorScheme.onSurface
+        color = MaterialTheme.colorScheme.onSurface,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis
       )
     }
 
     CitationDetailContent(
       citation = citation,
+      activeQuery = activeQuery,
       language = language,
       modifier = Modifier
         .fillMaxWidth()
@@ -1364,9 +1499,11 @@ fun CitationDetailScreen(
   }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun CitationDetailContent(
   citation: CitationResult,
+  activeQuery: String = "",
   language: Language,
   modifier: Modifier = Modifier
 ) {
@@ -1374,12 +1511,25 @@ fun CitationDetailContent(
   val clipboardManager = LocalClipboardManager.current
   val copyScope = rememberCoroutineScope()
   var isDetailCopied by remember(citation.id) { mutableStateOf(false) }
+
+  val dualPages = remember(citation.page, citation.printedPage, citation.epubPage, citation.bodyDisplay) {
+    NarratorSearchAccuracy.resolveDualPages(
+      page = citation.page,
+      bodyDisplay = citation.bodyDisplay,
+      explicitPrintedPage = citation.printedPage,
+      explicitEpubPage = citation.epubPage
+    )
+  }
+  val highlightQuery = citation.matchedQueryTerm?.takeIf { it.isNotBlank() } ?: activeQuery
   val provenance = remember(citation) { formatProvenanceHeader(citation) }
   val gradings = remember(citation.id, citation.extractedGradings, citation.bodyDisplay) {
     citation.extractedGradings.ifEmpty { extractVerbatimGradingsLocal(citation.bodyDisplay) }
   }
-  val highlightedBody = remember(citation.bodyDisplay, gradings) {
-    buildHighlightedArabicText(citation.bodyDisplay, gradings)
+  val highlightedHeading = remember(citation.headingDisplay, highlightQuery) {
+    buildHighlightedArabicText(citation.headingDisplay, emptyList(), queryToHighlight = highlightQuery)
+  }
+  val highlightedBody = remember(citation.bodyDisplay, gradings, highlightQuery) {
+    buildHighlightedArabicText(citation.bodyDisplay, gradings, queryToHighlight = highlightQuery)
   }
   val verbatimBadges = remember(citation.headingDisplay, citation.bodyDisplay) {
     detectVerbatimGradingBadges("${citation.headingDisplay} ${citation.bodyDisplay}")
@@ -1392,9 +1542,9 @@ fun CitationDetailContent(
   LazyColumn(
     modifier = modifier
       .fillMaxSize()
-      .padding(16.dp)
+      .padding(horizontal = 12.dp, vertical = 10.dp)
       .testTag("citation_detail_content"),
-    verticalArrangement = Arrangement.spacedBy(16.dp)
+    verticalArrangement = Arrangement.spacedBy(14.dp)
   ) {
     item {
       Card(
@@ -1406,7 +1556,7 @@ fun CitationDetailContent(
         Column(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
+            .padding(14.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
           Row(
@@ -1431,7 +1581,7 @@ fun CitationDetailContent(
                 }
               },
               modifier = Modifier
-                .heightIn(min = 48.dp)
+                .heightIn(min = 44.dp)
                 .testTag("citation_detail_copy_btn"),
               border = BorderStroke(
                 1.dp,
@@ -1458,6 +1608,51 @@ fun CitationDetailContent(
               )
             }
           }
+
+          FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+          ) {
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = ElegantGold.copy(alpha = 0.16f),
+              border = BorderStroke(1.dp, ElegantGold.copy(alpha = 0.5f))
+            ) {
+              Text(
+                text = if (language == Language.ARABIC) "الصفحة المطبوعة: ص ${dualPages.printedPage}" else "Printed Page: p. ${dualPages.printedPage}",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = ElegantGold,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+              )
+            }
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = VerifiedEmerald.copy(alpha = 0.16f),
+              border = BorderStroke(1.dp, VerifiedEmerald.copy(alpha = 0.5f))
+            ) {
+              Text(
+                text = if (language == Language.ARABIC) "صفحة EPUB: ${dualPages.epubPage}" else "EPUB Page: p. ${dualPages.epubPage}",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.Bold,
+                color = VerifiedEmerald,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+              )
+            }
+            Surface(
+              shape = RoundedCornerShape(8.dp),
+              color = MaterialTheme.colorScheme.surfaceVariant
+            ) {
+              Text(
+                text = if (language == Language.ARABIC) "الجزء ${citation.volume}" else "Volume ${citation.volume}",
+                style = MaterialTheme.typography.labelSmall,
+                fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp)
+              )
+            }
+          }
+
           if (!citation.edition.isNullOrBlank()) {
             Text(
               text = "Edition: ${citation.edition}",
@@ -1467,7 +1662,7 @@ fun CitationDetailContent(
           }
           CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
             Text(
-              text = citation.headingDisplay,
+              text = highlightedHeading,
               style = MaterialTheme.typography.headlineSmall.copy(
                 fontFamily = FontFamily.Serif,
                 lineHeight = 34.sp
@@ -1520,11 +1715,14 @@ fun CitationDetailContent(
         Column(
           modifier = Modifier
             .fillMaxWidth()
-            .padding(16.dp),
+            .padding(14.dp),
           verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
           Text(
-            text = if (language == Language.ARABIC) "النص العربي الحرفي من المصدر" else "Verbatim Arabic Text (Unmodified from EPUB)",
+            text = if (language == Language.ARABIC)
+              "النص الكامل من صفحة EPUB (${dualPages.epubPage}) • ص المطبوع (${dualPages.printedPage})"
+            else
+              "Verbatim Page Text • EPUB p. ${dualPages.epubPage} • Printed p. ${dualPages.printedPage}",
             style = MaterialTheme.typography.labelMedium,
             fontWeight = FontWeight.Bold,
             color = VerifiedEmerald

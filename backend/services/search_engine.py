@@ -44,11 +44,14 @@ from backend.schemas.search import (
 from backend.services.arabic_normalizer import (
     ArabicTextNormalizer,
     build_exact_narrator_regex,
+    build_raw_ali_disambiguation_regex,
     build_word_boundary_token_regex,
     has_arabic_script,
     normalize_arabic,
+    strip_diacritics_preserve_yeh,
     transliterate_latin_to_arabic,
 )
+from backend.services.epub_service import STRICT_PRINTED_PAGE_MARKER_REGEX, parse_page_number_to_int
 from backend.services.grading_extractor import extract_verbatim_gradings
 from backend.services.narrator_identity_service import NarratorIdentityService
 
@@ -80,7 +83,17 @@ logger = logging.getLogger("rawihgrading.search_engine")
 #      explicitly CAST to TEXT in the LEFT JOIN so PostgreSQL NEVER raises
 #      `operator does not exist: character varying = bigint`.
 #   2. Regex uses literal Arabic-Indic digits `٠-٩` (NOT `\u0660-\u0669`).
-POSTGRES_WEIGHTED_SEARCH_SQL = """
+# PostgreSQL translate() character maps that strip Arabic tashkeel/tatweel and unify Alef/Ta-Marbuta
+# while STRICTLY preserving `ى` (U+0649, e.g. preposition `على`) vs `ي` (U+064A, e.g. narrator `علي`).
+_PG_PRESERVE_YEH_FROM = (
+    "أإآٱةی\u06A9"
+    "\u0617\u0618\u0619\u061A"
+    "\u064B\u064C\u064D\u064E\u064F\u0650\u0651\u0652\u0653\u0654\u0655\u0656\u0657\u0658\u0659\u065A\u065B\u065C\u065D\u065E\u065F"
+    "\u0670\u0640\u200B\u200C\u200D\u200E\u200F\uFEFF"
+)
+_PG_PRESERVE_YEH_TO = "ااااهيك"
+
+POSTGRES_WEIGHTED_SEARCH_SQL = f"""
 WITH alias_scores AS (
     SELECT
         CAST(na.narrator_id AS TEXT) AS narrator_id_txt,
@@ -112,35 +125,64 @@ matched_refs AS (
         r.body_display,
         r.drive_url,
         CASE
-            WHEN r.heading_norm = %(q_norm)s
-              OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
-              OR COALESCE(a.alias_weight, 0.0) >= 9.0
-              OR (
-                  r.heading_norm ~ %(exact_regex)s
-                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+            WHEN (
+                r.heading_norm = %(q_norm)s
+                OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
+            )
+              AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
+            THEN 'primary_biography'
+            WHEN COALESCE(a.alias_weight, 0.0) >= 9.0
+              AND (
+                  NOT %(has_ali_disambig)s
+                  OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s
+                  OR translate(r.body_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s
               )
-              OR (
-                  %(has_patronymic_compound)s
-                  AND r.heading_norm ~ %(patronymic_regex)s
-                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
-                      WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
-                  )
+            THEN 'primary_biography'
+            WHEN r.heading_norm ~ %(exact_regex)s
+              AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
+              AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+            THEN 'primary_biography'
+            WHEN %(has_patronymic_compound)s
+              AND r.heading_norm ~ %(patronymic_regex)s
+              AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
+              AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+              AND NOT EXISTS (
+                  SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
+                  WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
               )
             THEN 'primary_biography'
             ELSE 'scholarly_mention'
         END AS match_scope,
         GREATEST(
             CASE
-                WHEN r.heading_norm = %(q_norm)s
-                  OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
+                WHEN (
+                    r.heading_norm = %(q_norm)s
+                    OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
+                )
+                  AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
                 THEN 10.0
                 ELSE 0.0
             END,
-            COALESCE(a.alias_weight, 0.0),
+            CASE
+                WHEN regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') ~ %(subject_prefix_regex)s
+                  AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
+                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+                THEN 9.5
+                ELSE 0.0
+            END,
+            CASE
+                WHEN COALESCE(a.alias_weight, 0.0) > 0.0
+                  AND (
+                      NOT %(has_ali_disambig)s
+                      OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s
+                      OR translate(r.body_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s
+                  )
+                THEN COALESCE(a.alias_weight, 0.0)
+                ELSE 0.0
+            END,
             CASE
                 WHEN r.heading_norm ~ %(exact_regex)s
+                  AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
                   AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
                 THEN 8.5
                 ELSE 0.0
@@ -148,6 +190,7 @@ matched_refs AS (
             CASE
                 WHEN %(has_patronymic_compound)s
                   AND r.heading_norm ~ %(patronymic_regex)s
+                  AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
                   AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
                   AND NOT EXISTS (
                       SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
@@ -157,7 +200,11 @@ matched_refs AS (
                 ELSE 0.0
             END,
             CASE
-                WHEN r.body_norm ~ %(exact_regex)s OR r.heading_norm ~ %(exact_regex)s THEN 2.0
+                WHEN (
+                    (r.body_norm ~ %(exact_regex)s AND (NOT %(has_ali_disambig)s OR translate(r.body_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s))
+                    OR (r.heading_norm ~ %(exact_regex)s AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s))
+                )
+                THEN 2.0
                 ELSE 0.0
             END
         ) AS match_score
@@ -181,6 +228,11 @@ matched_refs AS (
                     WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
                 )
             )
+        )
+        AND (
+            NOT %(has_ali_disambig)s
+            OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s
+            OR translate(r.body_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s
         )
 )
 SELECT
@@ -216,7 +268,7 @@ LIMIT %(limit)s OFFSET %(offset)s;
 # Pure standard-SQL strict exact-narrator fallback query against `narrator_refs` ONLY
 # (no `narrator_aliases` join, no `pg_trgm`). Automatically invoked if `narrator_aliases`
 # is unavailable, guaranteeing `/api/v1/search` NEVER crashes with HTTP 500.
-POSTGRES_FALLBACK_SEARCH_SQL = """
+POSTGRES_FALLBACK_SEARCH_SQL = f"""
 WITH matched_refs AS (
     SELECT
         r.id,
@@ -230,33 +282,47 @@ WITH matched_refs AS (
         r.body_display,
         r.drive_url,
         CASE
-            WHEN r.heading_norm = %(q_norm)s
-              OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
-              OR (
-                  r.heading_norm ~ %(exact_regex)s
-                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
-              )
-              OR (
-                  %(has_patronymic_compound)s
-                  AND r.heading_norm ~ %(patronymic_regex)s
-                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
-                  AND NOT EXISTS (
-                      SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
-                      WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
-                  )
+            WHEN (
+                r.heading_norm = %(q_norm)s
+                OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
+            )
+              AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
+            THEN 'primary_biography'
+            WHEN r.heading_norm ~ %(exact_regex)s
+              AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
+              AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+            THEN 'primary_biography'
+            WHEN %(has_patronymic_compound)s
+              AND r.heading_norm ~ %(patronymic_regex)s
+              AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
+              AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+              AND NOT EXISTS (
+                  SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
+                  WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
               )
             THEN 'primary_biography'
             ELSE 'scholarly_mention'
         END AS match_scope,
         GREATEST(
             CASE
-                WHEN r.heading_norm = %(q_norm)s
-                  OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
+                WHEN (
+                    r.heading_norm = %(q_norm)s
+                    OR regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') = %(q_norm)s
+                )
+                  AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
                 THEN 10.0
                 ELSE 0.0
             END,
             CASE
+                WHEN regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') ~ %(subject_prefix_regex)s
+                  AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
+                  AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
+                THEN 9.5
+                ELSE 0.0
+            END,
+            CASE
                 WHEN r.heading_norm ~ %(exact_regex)s
+                  AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
                   AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
                 THEN 8.5
                 ELSE 0.0
@@ -264,6 +330,7 @@ WITH matched_refs AS (
             CASE
                 WHEN %(has_patronymic_compound)s
                   AND r.heading_norm ~ %(patronymic_regex)s
+                  AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s)
                   AND regexp_replace(r.heading_norm, '^\\s*[\\(\\[]?[0-9٠-٩]+[\\)\\]]?\\s*[-–—:\\.\\)]*\\s*', '') !~ '^(روي +عن|حدثنا|اخبرنا|انبانا|سمعت|قال +|عن +)'
                   AND NOT EXISTS (
                       SELECT 1 FROM unnest(%(extra_token_regexes)s::text[]) AS rx(pat)
@@ -273,7 +340,11 @@ WITH matched_refs AS (
                 ELSE 0.0
             END,
             CASE
-                WHEN r.body_norm ~ %(exact_regex)s OR r.heading_norm ~ %(exact_regex)s THEN 2.0
+                WHEN (
+                    (r.body_norm ~ %(exact_regex)s AND (NOT %(has_ali_disambig)s OR translate(r.body_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s))
+                    OR (r.heading_norm ~ %(exact_regex)s AND (NOT %(has_ali_disambig)s OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s))
+                )
+                THEN 2.0
                 ELSE 0.0
             END
         ) AS match_score
@@ -293,6 +364,11 @@ WITH matched_refs AS (
                     WHERE (r.heading_norm || ' ' || r.body_norm) !~ rx.pat
                 )
             )
+        )
+        AND (
+            NOT %(has_ali_disambig)s
+            OR translate(r.heading_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s
+            OR translate(r.body_display, '{_PG_PRESERVE_YEH_FROM}', '{_PG_PRESERVE_YEH_TO}') ~ %(ali_disambig_regex)s
         )
 )
 SELECT
@@ -409,6 +485,106 @@ def _prepare_deterministic_query(raw_query: str) -> str:
     return converted if converted else normalize_arabic(raw_query)
 
 
+def _build_subject_prefix_regex(q_norm: str) -> str:
+    """
+    Matches when a biography heading (after stripping leading entry numbers) STARTS WITH
+    the searched narrator phrase on a word boundary — ensuring e.g. searching 'ali' / 'علي'
+    ranks 'علي بن المديني' (9.5) above 'الحسن بن علي' (8.5).
+    """
+    exact = build_exact_narrator_regex(q_norm)
+    if not exact:
+        return "^$"
+    prefix_marker = "(^|[^ء-ي])"
+    if exact.startswith(prefix_marker):
+        return "^" + exact[len(prefix_marker):]
+    return "^" + exact
+
+
+def _extract_verbatim_matched_excerpt(
+    heading_display: str,
+    body_display: str,
+    q_norm: str,
+    ali_disambig_regex: Optional[str] = None,
+    max_length: int = 240,
+) -> str:
+    """
+    Extracts an exact, verbatim context window from `body_display` (or `heading_display`)
+    centered around the matched narrator name so the user sees the exact page text where
+    the narrator's information was taken out.
+    """
+    source = (body_display or "").strip() or (heading_display or "").strip()
+    if not source:
+        return ""
+    if len(source) <= max_length:
+        return source
+
+    # Find exact verbatim match position using diacritic-stripped mapping back to raw indices
+    norm_chars: List[str] = []
+    index_map: List[int] = []
+    for idx, ch in enumerate(source):
+        if re.match(r"[\u0617-\u061A\u064B-\u065F\u0670\u0640\u200B-\u200F\uFEFF]", ch):
+            continue
+        mapped = {
+            "\u0623": "\u0627",
+            "\u0625": "\u0627",
+            "\u0622": "\u0627",
+            "\u0671": "\u0627",
+            "\u0629": "\u0647",
+            "\u06CC": "\u064A",
+            "\u06A9": "\u0643",
+        }.get(ch, ch)
+        if not ali_disambig_regex and mapped == "\u0649":
+            mapped = "\u064A"
+        norm_chars.append(mapped)
+        index_map.append(idx)
+
+    searchable = "".join(norm_chars)
+    pat = ali_disambig_regex or build_exact_narrator_regex(q_norm)
+    match_pos: Optional[int] = None
+    if pat:
+        m = re.search(pat, searchable)
+        if m:
+            norm_start = m.start()
+            if norm_start < len(index_map):
+                match_pos = index_map[norm_start]
+
+    if match_pos is None:
+        return source[:max_length].rstrip() + "…"
+
+    start = max(0, match_pos - 75)
+    end = min(len(source), match_pos + 165)
+    excerpt = source[start:end].strip()
+    prefix = "…" if start > 0 else ""
+    suffix = "…" if end < len(source) else ""
+    return f"{prefix}{excerpt}{suffix}"
+
+
+def _resolve_dual_pages(page: str, body_display: str, explicit_epub_page: Optional[str] = None) -> Tuple[str, str]:
+    """
+    Returns `(printed_page, epub_page)` deterministically from stored coordinates and
+    any inline `[ص: X]` printed-page marker inside `body_display`.
+    """
+    clean_page = str(page or "").strip()
+    inline_printed: Optional[str] = None
+    if body_display:
+        m = STRICT_PRINTED_PAGE_MARKER_REGEX.search(body_display)
+        if m:
+            raw_num = m.group(1) or m.group(2)
+            parsed = parse_page_number_to_int(raw_num or "")
+            if parsed is not None:
+                inline_printed = str(parsed)
+
+    if explicit_epub_page and str(explicit_epub_page).strip():
+        epub_pg = str(explicit_epub_page).strip()
+        printed_pg = inline_printed or clean_page or epub_pg
+        return printed_pg, epub_pg
+
+    if inline_printed and clean_page and inline_printed != clean_page:
+        return inline_printed, clean_page
+
+    return clean_page, clean_page
+
+
 def _build_citation_item(
     row_id: int,
     narrator_id: Optional[int],
@@ -422,9 +598,19 @@ def _build_citation_item(
     drive_url: Optional[str],
     match_score: float,
     match_scope: str,
+    q_norm: str = "",
+    ali_disambig_regex: Optional[str] = None,
+    epub_page: Optional[str] = None,
 ) -> CitationSearchItem:
     raw_gradings = extract_verbatim_gradings(body_display or "")
     extracted_gradings = [ExtractedGradingItem(**g) for g in raw_gradings]
+    printed_pg, resolved_epub_pg = _resolve_dual_pages(page, body_display or "", explicit_epub_page=epub_page)
+    matched_excerpt = _extract_verbatim_matched_excerpt(
+        heading_display=heading_display or "",
+        body_display=body_display or "",
+        q_norm=q_norm,
+        ali_disambig_regex=ali_disambig_regex,
+    )
     return CitationSearchItem(
         id=row_id,
         narrator_id=narrator_id,
@@ -433,11 +619,15 @@ def _build_citation_item(
         volume=volume,
         page=page,
         page_number=page,
+        printed_page=printed_pg,
+        epub_page=resolved_epub_pg,
         entry_no=entry_no,
         entry_number=entry_no,
         heading_display=heading_display,
         header_display=heading_display,
         body_display=body_display,
+        matched_excerpt=matched_excerpt,
+        matched_query_term=q_norm or None,
         drive_url=drive_url,
         match_score=match_score,
         match_scope=match_scope,
@@ -572,7 +762,12 @@ class DeterministicRijalSearchEngine:
         )
 
     @classmethod
-    def _rows_to_citations(cls, fetched: List[Any]) -> Tuple[List[CitationSearchItem], int, int, int]:
+    def _rows_to_citations(
+        cls,
+        fetched: List[Any],
+        q_norm: str = "",
+        ali_disambig_regex: Optional[str] = None,
+    ) -> Tuple[List[CitationSearchItem], int, int, int]:
         total_count = int(fetched[0]["total_count"]) if fetched else 0
         citations = [
             _build_citation_item(
@@ -588,6 +783,9 @@ class DeterministicRijalSearchEngine:
                 drive_url=row.get("drive_url"),
                 match_score=float(row["match_score"]),
                 match_scope=str(row.get("match_scope") or "primary_biography"),
+                q_norm=q_norm,
+                ali_disambig_regex=ali_disambig_regex,
+                epub_page=row.get("epub_page"),
             )
             for row in fetched
         ]
@@ -643,9 +841,16 @@ class DeterministicRijalSearchEngine:
     ) -> Tuple[List[CitationSearchItem], int, int, int]:
         from backend.database import ensure_neon_search_schema, get_psycopg_conn
 
+        ali_disambig_regex = build_raw_ali_disambiguation_regex(q_norm)
+        has_ali_disambig = bool(ali_disambig_regex)
+        subject_prefix_regex = _build_subject_prefix_regex(q_norm)
+
         params = {
             "q_norm": q_norm,
             "exact_regex": exact_regex,
+            "subject_prefix_regex": subject_prefix_regex,
+            "has_ali_disambig": has_ali_disambig,
+            "ali_disambig_regex": ali_disambig_regex or "",
             "has_patronymic_compound": has_patronymic_compound,
             "patronymic_regex": patronymic_regex,
             "extra_token_regexes": extra_token_regexes,
@@ -659,7 +864,7 @@ class DeterministicRijalSearchEngine:
                 with conn.cursor() as cur:
                     cur.execute(POSTGRES_WEIGHTED_SEARCH_SQL, params)
                     fetched = cur.fetchall()
-            return cls._rows_to_citations(fetched)
+            return cls._rows_to_citations(fetched, q_norm=q_norm, ali_disambig_regex=ali_disambig_regex)
         except Exception as primary_exc:
             logger.exception(
                 "Primary exact-narrator search query failed on Neon PostgreSQL (%s); "
@@ -672,7 +877,7 @@ class DeterministicRijalSearchEngine:
                     with conn.cursor() as cur:
                         cur.execute(POSTGRES_WEIGHTED_SEARCH_SQL, params)
                         fetched = cur.fetchall()
-                return cls._rows_to_citations(fetched)
+                return cls._rows_to_citations(fetched, q_norm=q_norm, ali_disambig_regex=ali_disambig_regex)
             except Exception as retry_exc:
                 logger.warning(
                     "Primary exact-narrator search retry still failed (%s); executing zero-500 fallback query on narrator_refs.",
@@ -682,7 +887,7 @@ class DeterministicRijalSearchEngine:
                     with conn.cursor() as cur:
                         cur.execute(POSTGRES_FALLBACK_SEARCH_SQL, params)
                         fetched = cur.fetchall()
-                return cls._rows_to_citations(fetched)
+                return cls._rows_to_citations(fetched, q_norm=q_norm, ali_disambig_regex=ali_disambig_regex)
 
     @classmethod
     def _convert_psycopg_sql_to_sqlalchemy(cls, sql_str: str) -> Any:
@@ -690,6 +895,9 @@ class DeterministicRijalSearchEngine:
             sql_str
             .replace("%(q_norm)s", ":q_norm")
             .replace("%(exact_regex)s", ":exact_regex")
+            .replace("%(subject_prefix_regex)s", ":subject_prefix_regex")
+            .replace("%(has_ali_disambig)s", ":has_ali_disambig")
+            .replace("%(ali_disambig_regex)s", ":ali_disambig_regex")
             .replace("%(has_patronymic_compound)s", ":has_patronymic_compound")
             .replace("%(patronymic_regex)s", ":patronymic_regex")
             .replace("%(extra_token_regexes)s", ":extra_token_regexes")
@@ -717,6 +925,10 @@ class DeterministicRijalSearchEngine:
         if db is None:
             return [], 0, 0, 0
 
+        ali_disambig_regex = build_raw_ali_disambiguation_regex(q_norm)
+        has_ali_disambig = bool(ali_disambig_regex)
+        subject_prefix_regex = _build_subject_prefix_regex(q_norm)
+
         bind = db.get_bind()
         is_pg = bind is not None and bind.dialect.name == "postgresql"
 
@@ -724,6 +936,9 @@ class DeterministicRijalSearchEngine:
             sa_params = {
                 "q_norm": q_norm,
                 "exact_regex": exact_regex,
+                "subject_prefix_regex": subject_prefix_regex,
+                "has_ali_disambig": has_ali_disambig,
+                "ali_disambig_regex": ali_disambig_regex or "",
                 "has_patronymic_compound": has_patronymic_compound,
                 "patronymic_regex": patronymic_regex,
                 "extra_token_regexes": extra_token_regexes,
@@ -735,7 +950,7 @@ class DeterministicRijalSearchEngine:
             try:
                 sa_sql = cls._convert_psycopg_sql_to_sqlalchemy(POSTGRES_WEIGHTED_SEARCH_SQL)
                 res = db.execute(sa_sql, sa_params).mappings().all()
-                return cls._rows_to_citations(res)
+                return cls._rows_to_citations(res, q_norm=q_norm, ali_disambig_regex=ali_disambig_regex)
             except Exception as sa_exc:
                 logger.warning(
                     "SQLAlchemy exact-narrator search failed (%s); falling back to standard narrator_refs SQL.",
@@ -747,10 +962,12 @@ class DeterministicRijalSearchEngine:
                     pass
                 fallback_sql = cls._convert_psycopg_sql_to_sqlalchemy(POSTGRES_FALLBACK_SEARCH_SQL)
                 res = db.execute(fallback_sql, sa_params).mappings().all()
-                return cls._rows_to_citations(res)
+                return cls._rows_to_citations(res, q_norm=q_norm, ali_disambig_regex=ali_disambig_regex)
 
         # Deterministic SQLite evaluation mirroring the exact PostgreSQL POSIX word-boundary regexes
         compiled_exact = re.compile(exact_regex) if exact_regex else None
+        compiled_subject_prefix = re.compile(subject_prefix_regex) if subject_prefix_regex else None
+        compiled_ali_disambig = re.compile(ali_disambig_regex) if ali_disambig_regex else None
         compiled_patronymic = re.compile(patronymic_regex) if has_patronymic_compound and patronymic_regex else None
         compiled_extras = [re.compile(rx) for rx in extra_token_regexes] if has_patronymic_compound else []
 
@@ -801,6 +1018,20 @@ class DeterministicRijalSearchEngine:
         for r in ref_rows:
             h_norm = r["heading_norm"] or ""
             b_norm = r["body_norm"] or ""
+            h_disp = r["heading_display"] or ""
+            b_disp = r["body_display"] or ""
+
+            if compiled_ali_disambig is not None:
+                h_raw_yeh = strip_diacritics_preserve_yeh(h_disp)
+                b_raw_yeh = strip_diacritics_preserve_yeh(b_disp)
+                heading_ali_ok = bool(compiled_ali_disambig.search(h_raw_yeh))
+                body_ali_ok = bool(compiled_ali_disambig.search(b_raw_yeh))
+                if not heading_ali_ok and not body_ali_ok:
+                    continue
+            else:
+                heading_ali_ok = True
+                body_ali_ok = True
+
             combined_norm = f"{h_norm} {b_norm}"
             stripped_h = _strip_leading_entry_number(h_norm)
             nid = r.get("narrator_id")
@@ -808,14 +1039,25 @@ class DeterministicRijalSearchEngine:
             nid_key = str(nid) if nid is not None else None
 
             is_narration_line = bool(_NARRATION_MENTION_PREFIX_RE.match(stripped_h))
-            exact_score = 10.0 if (h_norm == q_norm or stripped_h == q_norm) else 0.0
-            alias_score = alias_weights.get(nid_key, 0.0) if nid_key is not None else 0.0
-            heading_exact_hit = bool(compiled_exact and compiled_exact.search(h_norm))
+            exact_score = 10.0 if ((h_norm == q_norm or stripped_h == q_norm) and heading_ali_ok) else 0.0
+            subject_prefix_score = (
+                9.5
+                if (
+                    compiled_subject_prefix is not None
+                    and compiled_subject_prefix.search(stripped_h)
+                    and heading_ali_ok
+                    and not is_narration_line
+                )
+                else 0.0
+            )
+            alias_score = alias_weights.get(nid_key, 0.0) if (nid_key is not None and (heading_ali_ok or body_ali_ok)) else 0.0
+            heading_exact_hit = bool(compiled_exact and compiled_exact.search(h_norm) and heading_ali_ok)
             heading_exact_score = 8.5 if (heading_exact_hit and not is_narration_line) else 0.0
 
             patronymic_compound_score = 0.0
             if (
                 not is_narration_line
+                and heading_ali_ok
                 and has_patronymic_compound
                 and compiled_patronymic is not None
                 and compiled_patronymic.search(h_norm)
@@ -825,14 +1067,29 @@ class DeterministicRijalSearchEngine:
 
             is_primary = (
                 exact_score > 0.0
+                or subject_prefix_score > 0.0
                 or alias_score >= 9.0
                 or heading_exact_score > 0.0
                 or patronymic_compound_score > 0.0
             )
-            body_exact_score = 2.0 if ((compiled_exact and compiled_exact.search(b_norm)) or (heading_exact_hit and is_narration_line)) else 0.0
+            body_exact_score = (
+                2.0
+                if (
+                    (compiled_exact and compiled_exact.search(b_norm) and body_ali_ok)
+                    or (heading_exact_hit and is_narration_line)
+                )
+                else 0.0
+            )
 
             final_score = round(
-                max(exact_score, alias_score, heading_exact_score, patronymic_compound_score, body_exact_score),
+                max(
+                    exact_score,
+                    subject_prefix_score,
+                    alias_score,
+                    heading_exact_score,
+                    patronymic_compound_score,
+                    body_exact_score,
+                ),
                 4,
             )
             if final_score > 0.0:
@@ -850,11 +1107,13 @@ class DeterministicRijalSearchEngine:
                     volume=str(r["volume"]),
                     page=str(r["page"]),
                     entry_no=r.get("entry_no"),
-                    heading_display=r["heading_display"],
-                    body_display=r["body_display"],
+                    heading_display=h_disp,
+                    body_display=b_disp,
                     drive_url=r.get("drive_url"),
                     match_score=final_score,
                     match_scope=match_scope,
+                    q_norm=q_norm,
+                    ali_disambig_regex=ali_disambig_regex,
                 )
                 scored.append(
                     (

@@ -56,4 +56,12 @@
     <string name="narrator_profile_copy_entry_cd">Copy hadith entry with reference</string>
     <string name="narrator_profile_expand_hadith_cd">Toggle hadith entry details</string>
     <string name="narrator_profile_open_source_cd">Open original source document</string>
+    <string name="developed_by_ali_rahman">Developed By Ali Rahman</string>
+    <string name="gemini_chat_title">Gemini Scholar Chat</string>
+    <string name="gemini_chat_title_ar">محادثة Gemini العلمية</string>
+    <string name="gemini_voice_title">Voice Mode</string>
+    <string name="gemini_voice_title_ar">المحادثة الصوتية</string>
+    <string name="gemini_chat_placeholder">Ask about narrators, Jarh wa Ta\'dil, or isnad…</string>
+    <string name="gemini_chat_placeholder_ar">اسأل عن الرواة أو الجرح والتعديل أو الإسناد…</string>
+    <string name="gemini_mic_permission_denied">Microphone permission is required for voice conversations. You can enable it in app settings.</string>
 </resources>

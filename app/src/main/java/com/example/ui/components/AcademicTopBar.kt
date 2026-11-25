@@ -1,33 +1,43 @@
 package com.example.ui.components
 
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.BookmarkBorder
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import com.example.R
 import com.example.model.Language
+import com.example.model.NavDestination
 import com.example.model.ThemeMode
 import com.example.ui.theme.ElegantGold
 import com.example.util.AppStrings
+
+private val BrandParchmentBg = Color(0xFFFEF8EE)
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun AcademicTopBar(
   language: Language,
   themeMode: ThemeMode,
+  currentTab: NavDestination = NavDestination.HOME,
   onLanguageChange: (Language) -> Unit,
   onThemeModeChange: (ThemeMode) -> Unit,
+  onOpenBookmarks: (() -> Unit)? = null,
   modifier: Modifier = Modifier
 ) {
   var showLanguageMenu by remember { mutableStateOf(false) }
@@ -38,60 +48,73 @@ fun AcademicTopBar(
     title = {
       Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(9.dp)
       ) {
         Box(
           modifier = Modifier
-            .size(36.dp)
-            .clip(RoundedCornerShape(8.dp))
-            .background(ElegantGold.copy(alpha = 0.2f))
-            .border(1.dp, ElegantGold, RoundedCornerShape(8.dp)),
+            .size(38.dp)
+            .clip(RoundedCornerShape(9.dp))
+            .background(BrandParchmentBg)
+            .border(1.dp, ElegantGold.copy(alpha = 0.75f), RoundedCornerShape(9.dp))
+            .padding(2.dp),
           contentAlignment = Alignment.Center
         ) {
-          Text(
-            text = "ر",
-            fontFamily = FontFamily.Serif,
-            fontWeight = FontWeight.Bold,
-            color = ElegantGold,
-            fontSize = 20.sp
+          Image(
+            painter = painterResource(id = R.drawable.rawih_brand_logo),
+            contentDescription = AppStrings.getAppName(language),
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+              .fillMaxSize()
+              .testTag("top_bar_brand_logo")
           )
         }
 
-        Column {
+        Column(modifier = Modifier.weight(1f, fill = false)) {
           Text(
             text = AppStrings.getAppName(language),
             style = MaterialTheme.typography.titleMedium,
             fontWeight = FontWeight.Bold,
-            color = MaterialTheme.colorScheme.onSurface
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
           )
           Text(
             text = AppStrings.getAppSubtitle(language),
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
-            maxLines = 1
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis
           )
         }
       }
     },
     actions = {
-      // Language Selector Button
+      // Quick Bookmarks shortcut (especially handy on mobile)
+      if (onOpenBookmarks != null) {
+        val isBookmarksActive = currentTab == NavDestination.BOOKMARKS
+        IconButton(
+          onClick = onOpenBookmarks,
+          modifier = Modifier.testTag("top_bar_bookmarks_btn")
+        ) {
+          Icon(
+            imageVector = if (isBookmarksActive) Icons.Filled.Bookmark else Icons.Outlined.BookmarkBorder,
+            contentDescription = AppStrings.navBookmarks(language),
+            tint = if (isBookmarksActive) ElegantGold else MaterialTheme.colorScheme.onSurfaceVariant
+          )
+        }
+      }
+
+      // Compact Language Selector Button
       Box {
-        TextButton(
+        IconButton(
           onClick = { showLanguageMenu = true },
           modifier = Modifier.testTag("language_selector_btn")
         ) {
           Icon(
             Icons.Default.Translate,
-            contentDescription = "Language",
+            contentDescription = "Language: ${language.displayName}",
             tint = ElegantGold,
-            modifier = Modifier.size(18.dp)
-          )
-          Spacer(modifier = Modifier.width(4.dp))
-          Text(
-            text = language.displayName,
-            style = MaterialTheme.typography.labelMedium,
-            fontWeight = FontWeight.SemiBold,
-            color = MaterialTheme.colorScheme.onSurface
+            modifier = Modifier.size(20.dp)
           )
         }
 

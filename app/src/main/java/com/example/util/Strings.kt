@@ -29,6 +29,12 @@ object AppStrings {
     Language.ROMAN_URDU -> "Talash"
   }
 
+  fun navAiChat(lang: Language): String = when (lang) {
+    Language.ENGLISH -> "Gemini"
+    Language.ARABIC -> "مساعد الذكاء"
+    Language.ROMAN_URDU -> "Gemini AI"
+  }
+
   fun navLibrary(lang: Language): String = when (lang) {
     Language.ENGLISH -> "Library"
     Language.ARABIC -> "المكتبة"

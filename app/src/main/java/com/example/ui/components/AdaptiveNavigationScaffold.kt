@@ -40,16 +40,16 @@ val PhoneNavigationTabs = listOf(
     unselectedIcon = Icons.Outlined.PersonSearch
   ),
   NavigationTabItem(
+    destination = NavDestination.AI_CHAT,
+    title = { AppStrings.navAiChat(it) },
+    selectedIcon = Icons.Filled.AutoAwesome,
+    unselectedIcon = Icons.Outlined.AutoAwesome
+  ),
+  NavigationTabItem(
     destination = NavDestination.LIBRARY,
     title = { AppStrings.navLibrary(it) },
     selectedIcon = Icons.AutoMirrored.Filled.LibraryBooks,
     unselectedIcon = Icons.AutoMirrored.Outlined.LibraryBooks
-  ),
-  NavigationTabItem(
-    destination = NavDestination.BOOKMARKS,
-    title = { AppStrings.navBookmarks(it) },
-    selectedIcon = Icons.Filled.Bookmark,
-    unselectedIcon = Icons.Outlined.BookmarkBorder
   ),
   NavigationTabItem(
     destination = NavDestination.PROFILE,
@@ -72,6 +72,12 @@ val TabletNavigationTabs = listOf(
     title = { AppStrings.navSearch(it) },
     selectedIcon = Icons.Filled.PersonSearch,
     unselectedIcon = Icons.Outlined.PersonSearch
+  ),
+  NavigationTabItem(
+    destination = NavDestination.AI_CHAT,
+    title = { AppStrings.navAiChat(it) },
+    selectedIcon = Icons.Filled.AutoAwesome,
+    unselectedIcon = Icons.Outlined.AutoAwesome
   ),
   NavigationTabItem(
     destination = NavDestination.LIBRARY,

@@ -102,6 +102,75 @@ def build_word_boundary_token_regex(token: str) -> str:
     return f"(^|{_ARABIC_BOUNDARY_NON_LETTER}){body}({_ARABIC_BOUNDARY_NON_LETTER}|$)"
 
 
+# Diacritics / tatweel chars stripped without collapsing Alef Maqsurah (ى) into Yeh (ي).
+_TASHKEEL_ONLY_PATTERN = re.compile(r"[\u0617-\u061A\u064B-\u065F\u0670\u0640\u200B-\u200F\uFEFF]")
+_RAW_ALEF_ONLY_MAP = str.maketrans({
+    "\u0623": "\u0627",  # أ -> ا
+    "\u0625": "\u0627",  # إ -> ا
+    "\u0622": "\u0627",  # آ -> ا
+    "\u0671": "\u0627",  # ٱ -> ا
+    "\u0629": "\u0647",  # ة -> ه
+    "\u06CC": "\u064A",  # ی -> ي
+    "\u06A9": "\u0643",  # ک -> ك
+})
+
+
+def strip_diacritics_preserve_yeh(text: Optional[str]) -> str:
+    """
+    Strips tashkeel/tatweel and unifies Alef/Ta-Marbuta while STRICTLY PRESERVING the
+    distinction between Alef Maqsurah (`ى`, U+0649 — e.g. preposition `على`) and dotted
+    Arabic Yeh (`ي`, U+064A — e.g. narrator name `علي`).
+    """
+    if not text:
+        return ""
+    no_tashkeel = _TASHKEEL_ONLY_PATTERN.sub("", text)
+    mapped = no_tashkeel.translate(_RAW_ALEF_ONLY_MAP)
+    return STRICT_WHITESPACE_PATTERN.sub(" ", mapped).strip()
+
+
+def build_raw_ali_disambiguation_regex(normalized_query: str) -> Optional[str]:
+    """
+    When a narrator query contains the token `علي` (e.g. searching 'ali' or 'علي' or
+    'علي بن المديني'), normal Arabic folding (`ى -> ي`) causes the ubiquitous preposition
+    `على` ("on/upon") to collide with `علي` ("Ali"), generating thousands of false positives.
+
+    This returns a POSIX-compatible regex to evaluate against `strip_diacritics_preserve_yeh(text)`:
+      - `علي` matches genuine dotted `علي` OR Egyptian dotless `على` ONLY when followed by `بن`/`ابن`
+        (`(?:علي|على +(?:ا)?بن)`).
+      - Standalone preposition `على` (e.g. `على شرط`, `على غيره`, `على ما`) is 100% rejected.
+    Returns None if `normalized_query` does not contain the token `علي`.
+    """
+    q = normalize_arabic(normalized_query)
+    if not q:
+        return None
+    tokens = [t for t in q.split(" ") if t]
+    if "علي" not in tokens:
+        return None
+
+    token_patterns: List[str] = []
+    total_tokens = len(tokens)
+    for idx, tok in enumerate(tokens):
+        if tok == "علي":
+            # If next token is already بن/ابن, allow both علي and Egyptian على before بن
+            if idx + 1 < total_tokens and tokens[idx + 1] in ("بن", "ابن"):
+                token_patterns.append("عل[يى]")
+            else:
+                # Single-token or trailing `علي`: require dotted `علي`, or `على` immediately followed by `بن`/`ابن`
+                token_patterns.append("(?:علي|على +(?:ا)?بن)")
+        elif tok in ("بن", "ابن"):
+            token_patterns.append("(?:ا)?بن")
+        elif tok in ("ابو", "ابي", "ابا"):
+            token_patterns.append("اب[ويا]")
+        elif total_tokens >= 2 and idx == total_tokens - 1 and tok.startswith("ال") and len(tok) >= 5:
+            stem = _escape_posix_regex(tok[2:]).replace("ي", "[يى]")
+            token_patterns.append(f"(?:ال)?{stem}")
+        else:
+            token_patterns.append(_escape_posix_regex(tok).replace("ي", "[يى]"))
+
+    phrase_pattern = " +".join(token_patterns)
+    return f"(^|{_ARABIC_BOUNDARY_NON_LETTER}){phrase_pattern}({_ARABIC_BOUNDARY_NON_LETTER}|$)"
+
+
 # ==============================================================================
 # DETERMINISTIC ZERO-AI LATIN/ROMANIZED -> ARABIC HADITH NAME TRANSLITERATION
 # ==============================================================================

@@ -35,6 +35,7 @@ import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.model.Evaluation
@@ -45,6 +46,7 @@ import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.VerifiedEmerald
 import com.example.util.ArabicNormalizer
+import com.example.util.NarratorSearchAccuracy
 
 enum class GradingBadgeSeverity {
   HIGH_TRUST,     // Thiqah, Thabt, Hujjah, Imam
@@ -199,19 +201,40 @@ fun extractVerbatimGradingsLocal(verbatimArabic: String): List<ExtractedGrading>
 }
 
 /**
- * Builds an AnnotatedString highlighting ONLY exact verbatim grading keyword spans
- * inside `verbatimArabic` (green for Ta'dil, crimson for Jarh, gold for Neutral).
+ * Builds an AnnotatedString highlighting exact verbatim Jarh wa Ta'dil grading spans
+ * (green for Ta'dil, crimson for Jarh, gold for Neutral) AND optional searched narrator query
+ * occurrences (gold highlight + underline) directly inside `verbatimArabic`.
  */
 fun buildHighlightedArabicText(
   verbatimArabic: String,
-  gradings: List<ExtractedGrading>
+  gradings: List<ExtractedGrading>,
+  queryToHighlight: String? = null
 ): AnnotatedString {
-  if (verbatimArabic.isEmpty() || gradings.isEmpty()) {
+  if (verbatimArabic.isEmpty()) {
+    return AnnotatedString(verbatimArabic)
+  }
+  val queryRanges = NarratorSearchAccuracy.findQueryHighlightRanges(verbatimArabic, queryToHighlight)
+  if (gradings.isEmpty() && queryRanges.isEmpty()) {
     return AnnotatedString(verbatimArabic)
   }
   val textLen = verbatimArabic.length
   return buildAnnotatedString {
     append(verbatimArabic)
+    for (range in queryRanges) {
+      val start = range.first.coerceIn(0, textLen)
+      val end = range.last.coerceIn(start, textLen)
+      if (start >= end) continue
+      addStyle(
+        style = SpanStyle(
+          background = ElegantGold.copy(alpha = 0.28f),
+          color = ElegantGold,
+          fontWeight = FontWeight.ExtraBold,
+          textDecoration = TextDecoration.Underline
+        ),
+        start = start,
+        end = end
+      )
+    }
     for (g in gradings) {
       val start = g.startIndex.coerceIn(0, textLen)
       val end = g.endIndex.coerceIn(start, textLen)

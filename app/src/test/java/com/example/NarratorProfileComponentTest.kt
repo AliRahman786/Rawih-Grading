@@ -287,7 +287,7 @@ class NarratorProfileComponentTest {
         bodyDisplay = "ثقة ثبت حجة"
       )
     )
-    assertTrue(citationText.contains("[تهذيب الكمال • Vol. 27 • p. 91 • #5707]"))
+    assertTrue(citationText.contains("[تهذيب الكمال • Vol. 27 • Printed p. 91 • EPUB p. 91 • #5707]"))
     assertTrue(citationText.contains("مالك بن أنس"))
   }
 

@@ -172,6 +172,8 @@ class EpubNarratorEntry:
     body_norm: str
     ref_hash: str
     source_chapter: str = ""
+    epub_page: str = ""
+    printed_page: Optional[str] = None
 
     @property
     def header_display(self) -> str:
@@ -620,6 +622,8 @@ class EpubService:
 
         def _emit(
             page_str: str,
+            epub_page_str: str,
+            printed_page_str: Optional[str],
             entry_no: Optional[str],
             heading_display: str,
             body_display: str,
@@ -658,6 +662,8 @@ class EpubService:
                     body_norm=b_norm,
                     ref_hash=rhash,
                     source_chapter=chapter_label,
+                    epub_page=epub_page_str,
+                    printed_page=printed_page_str,
                 )
             )
 
@@ -666,11 +672,13 @@ class EpubService:
             if not raw_text:
                 continue
 
-            page_str = str(
-                page_data.printed_page_number
+            epub_page_str = str(page_data.page_index)
+            printed_page_str = (
+                str(page_data.printed_page_number)
                 if page_data.printed_page_number is not None
-                else page_data.page_index
+                else None
             )
+            page_str = printed_page_str if printed_page_str is not None else epub_page_str
             chapter_label = (page_data.chapter_title or "").strip()
             lines = [ln.strip() for ln in raw_text.splitlines() if ln.strip()]
             if not lines:
@@ -706,6 +714,8 @@ class EpubService:
                     )
                     _emit(
                         page_str=page_str,
+                        epub_page_str=epub_page_str,
+                        printed_page_str=printed_page_str,
                         entry_no=None,
                         heading_display=preface_heading,
                         body_display="\n".join(preface_lines),
@@ -721,6 +731,8 @@ class EpubService:
                     block_body = "\n".join(body_only_lines)
                     _emit(
                         page_str=page_str,
+                        epub_page_str=epub_page_str,
+                        printed_page_str=printed_page_str,
                         entry_no=parsed_entry_no,
                         heading_display=raw_heading_line,
                         body_display=block_body,
@@ -735,6 +747,8 @@ class EpubService:
                     heading_choice = lines[0][:200]
                 _emit(
                     page_str=page_str,
+                    epub_page_str=epub_page_str,
+                    printed_page_str=printed_page_str,
                     entry_no=None,
                     heading_display=heading_choice,
                     body_display=raw_text,

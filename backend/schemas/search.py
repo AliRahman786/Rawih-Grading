@@ -29,11 +29,15 @@ class CitationSearchItem(BaseModel):
     volume: str
     page: str
     page_number: Optional[str] = None
+    printed_page: Optional[str] = None
+    epub_page: Optional[str] = None
     entry_no: Optional[str] = None
     entry_number: Optional[str] = None
     heading_display: str
     header_display: Optional[str] = None
     body_display: str
+    matched_excerpt: Optional[str] = None
+    matched_query_term: Optional[str] = None
     drive_url: Optional[str] = None
     match_score: float = Field(..., ge=0.0)
     match_scope: str = Field(

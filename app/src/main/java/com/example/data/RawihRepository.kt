@@ -9,6 +9,7 @@ import com.example.data.local.SearchCacheEntity
 import com.example.model.*
 import com.example.service.GeminiService
 import com.example.util.ArabicNormalizer
+import com.example.util.NarratorSearchAccuracy
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
@@ -550,51 +551,50 @@ object RawihRepository {
     }
 
     val cacheBookKey = bookTitleFilter?.trim().takeIf { !it.isNullOrEmpty() } ?: ALL_BOOKS_CACHE_KEY
+    val cacheQueryKey = "v2|$normalizedQuery"
 
     // 1. Check Room SQLite offline cache first for instant repeat lookups
     if (!forceRefresh) {
       val startNs = System.nanoTime()
-      val cached = runCatching { searchCacheDao?.getCache(normalizedQuery, cacheBookKey) }.getOrNull()
+      val cached = runCatching { searchCacheDao?.getCache(cacheQueryKey, cacheBookKey) }.getOrNull()
       if (cached != null) {
         val parsed = runCatching { searchResponseAdapter.fromJson(cached.responseJson) }.getOrNull()
         if (parsed != null) {
           val elapsedMs = (System.nanoTime() - startNs) / 1_000_000.0
-          val mapped = parsed.citations.map { mapApiCitationItem(it) }
-          val mappedPrimary = if (parsed.primaryBiographies.isNotEmpty() || parsed.scholarlyMentions.isNotEmpty()) {
-            parsed.primaryBiographies.map { mapApiCitationItem(it) }
-          } else {
-            mapped.filter { it.matchScope == "primary_biography" }
+          val rawCombined = buildList {
+            if (parsed.primaryBiographies.isNotEmpty() || parsed.scholarlyMentions.isNotEmpty()) {
+              addAll(parsed.primaryBiographies.map { mapApiCitationItem(it) })
+              addAll(parsed.scholarlyMentions.map { mapApiCitationItem(it) })
+            } else {
+              addAll(parsed.citations.map { mapApiCitationItem(it) })
+            }
           }
-          val mappedMentions = if (parsed.primaryBiographies.isNotEmpty() || parsed.scholarlyMentions.isNotEmpty()) {
-            parsed.scholarlyMentions.map { mapApiCitationItem(it) }
-          } else {
-            mapped.filter { it.matchScope != "primary_biography" }
-          }
-          val primaryCount = if (parsed.primaryCount > 0 || parsed.mentionsCount > 0) {
-            parsed.primaryCount
-          } else {
-            mappedPrimary.size
-          }
-          val mentionsCount = if (parsed.primaryCount > 0 || parsed.mentionsCount > 0) {
-            parsed.mentionsCount
-          } else {
-            mappedMentions.size
-          }
-          _citationResults.value = mapped
-          _primaryBiographies.value = mappedPrimary
-          _scholarlyMentions.value = mappedMentions
+          val effectiveNorm = parsed.normalizedQuery.ifBlank { normalizedQuery }
+          val filtered = NarratorSearchAccuracy.filterAndRankCitations(
+            citations = rawCombined,
+            rawQuery = cleanQuery,
+            backendNormalizedQuery = effectiveNorm
+          )
+          val droppedFalsePositives = rawCombined.size > filtered.allCitations.size
+          val effectiveTotal = if (droppedFalsePositives) filtered.allCitations.size else parsed.totalCount.coerceAtLeast(filtered.allCitations.size)
+          val effectivePrimaryCount = if (droppedFalsePositives) filtered.primaryBiographies.size else parsed.primaryCount.takeIf { it > 0 || filtered.primaryBiographies.isEmpty() } ?: filtered.primaryBiographies.size
+          val effectiveMentionsCount = if (droppedFalsePositives) filtered.scholarlyMentions.size else parsed.mentionsCount.takeIf { it > 0 || filtered.scholarlyMentions.isEmpty() } ?: filtered.scholarlyMentions.size
+
+          _citationResults.value = filtered.allCitations
+          _primaryBiographies.value = filtered.primaryBiographies
+          _scholarlyMentions.value = filtered.scholarlyMentions
           _citationSearchSummary.value = CitationSearchSummary(
             query = cleanQuery,
-            normalizedQuery = normalizedQuery,
-            totalCount = parsed.totalCount,
-            primaryCount = primaryCount,
-            mentionsCount = mentionsCount,
+            normalizedQuery = effectiveNorm,
+            totalCount = effectiveTotal,
+            primaryCount = effectivePrimaryCount,
+            mentionsCount = effectiveMentionsCount,
             executionTimeMs = elapsedMs,
             fromOfflineCache = true,
             bookTitleFilter = bookTitleFilter
           )
           _networkError.value = null
-          return@withContext Result.success(mapped)
+          return@withContext Result.success(filtered.allCitations)
         }
       }
     }
@@ -614,62 +614,60 @@ object RawihRepository {
           val response = ApiClient.service.searchDeterministicCitations(
             query = cleanQuery,
             bookTitle = bookTitleFilter?.takeIf { it.isNotBlank() },
-            limit = 50,
+            limit = 100,
             offset = 0
           )
           if (response.isSuccessful && response.body() != null) {
             val body = response.body()!!
-            val mapped = body.citations.map { mapApiCitationItem(it) }
-            val mappedPrimary = if (body.primaryBiographies.isNotEmpty() || body.scholarlyMentions.isNotEmpty()) {
-              body.primaryBiographies.map { mapApiCitationItem(it) }
-            } else {
-              mapped.filter { it.matchScope == "primary_biography" }
+            val rawCombined = buildList {
+              if (body.primaryBiographies.isNotEmpty() || body.scholarlyMentions.isNotEmpty()) {
+                addAll(body.primaryBiographies.map { mapApiCitationItem(it) })
+                addAll(body.scholarlyMentions.map { mapApiCitationItem(it) })
+              } else {
+                addAll(body.citations.map { mapApiCitationItem(it) })
+              }
             }
-            val mappedMentions = if (body.primaryBiographies.isNotEmpty() || body.scholarlyMentions.isNotEmpty()) {
-              body.scholarlyMentions.map { mapApiCitationItem(it) }
-            } else {
-              mapped.filter { it.matchScope != "primary_biography" }
-            }
-            val primaryCount = if (body.primaryCount > 0 || body.mentionsCount > 0) {
-              body.primaryCount
-            } else {
-              mappedPrimary.size
-            }
-            val mentionsCount = if (body.primaryCount > 0 || body.mentionsCount > 0) {
-              body.mentionsCount
-            } else {
-              mappedMentions.size
-            }
-            _citationResults.value = mapped
-            _primaryBiographies.value = mappedPrimary
-            _scholarlyMentions.value = mappedMentions
+            val effectiveNorm = body.normalizedQuery.ifBlank { normalizedQuery }
+            val filtered = NarratorSearchAccuracy.filterAndRankCitations(
+              citations = rawCombined,
+              rawQuery = cleanQuery,
+              backendNormalizedQuery = effectiveNorm
+            )
+            val droppedFalsePositives = rawCombined.size > filtered.allCitations.size
+            val effectiveTotal = if (droppedFalsePositives) filtered.allCitations.size else body.totalCount.coerceAtLeast(filtered.allCitations.size)
+            val effectivePrimaryCount = if (droppedFalsePositives) filtered.primaryBiographies.size else body.primaryCount.takeIf { it > 0 || filtered.primaryBiographies.isEmpty() } ?: filtered.primaryBiographies.size
+            val effectiveMentionsCount = if (droppedFalsePositives) filtered.scholarlyMentions.size else body.mentionsCount.takeIf { it > 0 || filtered.scholarlyMentions.isEmpty() } ?: filtered.scholarlyMentions.size
+
+            _citationResults.value = filtered.allCitations
+            _primaryBiographies.value = filtered.primaryBiographies
+            _scholarlyMentions.value = filtered.scholarlyMentions
             _citationSearchSummary.value = CitationSearchSummary(
               query = body.query.ifBlank { cleanQuery },
-              normalizedQuery = body.normalizedQuery.ifBlank { normalizedQuery },
-              totalCount = body.totalCount,
-              primaryCount = primaryCount,
-              mentionsCount = mentionsCount,
+              normalizedQuery = effectiveNorm,
+              totalCount = effectiveTotal,
+              primaryCount = effectivePrimaryCount,
+              mentionsCount = effectiveMentionsCount,
               executionTimeMs = body.executionTimeMs,
               fromOfflineCache = false,
               bookTitleFilter = bookTitleFilter
             )
 
-            // Save deterministic response into Room offline cache
+            // Save deterministic response into Room offline cache under v2 key
             runCatching {
               val json = searchResponseAdapter.toJson(body)
               searchCacheDao?.upsertCache(
                 SearchCacheEntity(
-                  normalizedQuery = normalizedQuery,
+                  normalizedQuery = cacheQueryKey,
                   bookFilter = cacheBookKey,
                   responseJson = json,
-                  totalCount = body.totalCount,
+                  totalCount = effectiveTotal,
                   executionTimeMs = body.executionTimeMs,
                   cachedAtEpochMs = System.currentTimeMillis()
                 )
               )
             }
 
-            Result.success(mapped)
+            Result.success(filtered.allCitations)
           } else {
             val msg = formatHttpError(response.code(), "Narrator citation search")
             _networkError.value = msg
@@ -689,29 +687,42 @@ object RawihRepository {
     }
   }
 
-  private fun mapApiCitationItem(item: ApiCitationSearchItem): CitationResult = CitationResult(
-    id = item.id,
-    narratorId = item.narratorId,
-    bookTitle = item.bookTitle,
-    edition = item.edition,
-    volume = item.volume,
-    page = item.page.ifBlank { item.pageNumber.orEmpty() },
-    entryNo = item.entryNo ?: item.entryNumber,
-    headingDisplay = item.headingDisplay.ifBlank { item.headerDisplay.orEmpty() },
-    bodyDisplay = item.bodyDisplay,
-    driveUrl = item.driveUrl,
-    matchScore = item.matchScore,
-    matchScope = item.matchScope,
-    extractedGradings = item.extractedGradings.map { g ->
-      ExtractedGrading(
-        keywordVerbatim = g.keywordVerbatim,
-        canonicalTerm = g.canonicalTerm,
-        category = g.category,
-        startIndex = g.startIndex,
-        endIndex = g.endIndex
-      )
-    }
-  )
+  private fun mapApiCitationItem(item: ApiCitationSearchItem): CitationResult {
+    val rawPage = item.page.ifBlank { item.pageNumber.orEmpty() }
+    val dual = NarratorSearchAccuracy.resolveDualPages(
+      page = rawPage,
+      bodyDisplay = item.bodyDisplay,
+      explicitPrintedPage = item.printedPage,
+      explicitEpubPage = item.epubPage
+    )
+    return CitationResult(
+      id = item.id,
+      narratorId = item.narratorId,
+      bookTitle = item.bookTitle,
+      edition = item.edition,
+      volume = item.volume,
+      page = rawPage,
+      printedPage = dual.printedPage,
+      epubPage = dual.epubPage,
+      entryNo = item.entryNo ?: item.entryNumber,
+      headingDisplay = item.headingDisplay.ifBlank { item.headerDisplay.orEmpty() },
+      bodyDisplay = item.bodyDisplay,
+      matchedExcerpt = item.matchedExcerpt,
+      matchedQueryTerm = item.matchedQueryTerm,
+      driveUrl = item.driveUrl,
+      matchScore = item.matchScore,
+      matchScope = item.matchScope,
+      extractedGradings = item.extractedGradings.map { g ->
+        ExtractedGrading(
+          keywordVerbatim = g.keywordVerbatim,
+          canonicalTerm = g.canonicalTerm,
+          category = g.category,
+          startIndex = g.startIndex,
+          endIndex = g.endIndex
+        )
+      }
+    )
+  }
 
   fun logout() {
     ApiClient.setAuthToken(null)

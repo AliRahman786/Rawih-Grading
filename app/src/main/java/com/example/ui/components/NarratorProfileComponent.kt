@@ -105,6 +105,7 @@ import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.VerifiedEmerald
 import com.example.util.ArabicNormalizer
+import com.example.util.NarratorSearchAccuracy
 
 /**
  * Filter modes for Jarh wa Ta'dil scholarly verdicts within the Narrator Profile.
@@ -268,13 +269,26 @@ fun deriveRelatedHadithEntries(
 
     val haystackArabic = ArabicNormalizer.normalize("${citation.headingDisplay} ${citation.bodyDisplay}")
     val haystackRaw = "${citation.headingDisplay} ${citation.bodyDisplay}"
-    val matchesNarrator = arabicRegexes.any { it.containsMatchIn(haystackArabic) } ||
+    val narratorNorm = ArabicNormalizer.normalize(narrator.nameArabic)
+    val matchesNarrator = (arabicRegexes.any { it.containsMatchIn(haystackArabic) } &&
+      NarratorSearchAccuracy.passesStrictAliDisambiguation(haystackRaw, narratorNorm)) ||
       latinRegexes.any { it.containsMatchIn(haystackRaw) }
     if (!matchesNarrator) continue
 
     if (seenKeys.add(key)) {
       val firstGrading = citation.extractedGradings.firstOrNull()?.keywordVerbatim.orEmpty()
       val role = if (citation.matchScope == "primary_biography") "Primary Tarjamah" else "Isnad / Citation Mention"
+      val dualPages = NarratorSearchAccuracy.resolveDualPages(
+        page = citation.page,
+        bodyDisplay = citation.bodyDisplay,
+        explicitPrintedPage = citation.printedPage,
+        explicitEpubPage = citation.epubPage
+      )
+      val formattedPage = if (dualPages.epubPage.isNotBlank() && dualPages.epubPage != dualPages.printedPage) {
+        "${dualPages.printedPage} (EPUB p. ${dualPages.epubPage})"
+      } else {
+        dualPages.printedPage.ifBlank { citation.page }
+      }
       matchedCitations.add(
         citation to RelatedHadithEntry(
           id = "citation_${citation.id}",
@@ -286,7 +300,7 @@ fun deriveRelatedHadithEntries(
           matnArabic = citation.bodyDisplay,
           gradeLabel = firstGrading,
           volume = citation.volume,
-          page = citation.page,
+          page = formattedPage,
           sourceCitationId = citation.id,
           driveUrl = citation.driveUrl
         )
