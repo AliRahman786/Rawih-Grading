@@ -227,6 +227,8 @@ def detect_volume_and_page_marker(
     cleaned = collapse_whitespace(INVISIBLE_CHARS_REGEX.sub("", text))
     if not cleaned:
         return None, None
+    # Convert Arabic-Indic (٠-٩) and Extended Arabic-Indic (۰-۹) digits to Western (0-9) BEFORE matching
+    cleaned = cleaned.translate(_DIGIT_TRANS)
 
     # 1. Explicit Shamela "ج 3 ص 45" / "الجزء 3 صفحة 45"
     m_shamela = _SHAMELA_VOL_PAGE_RE.search(cleaned)
@@ -540,7 +542,12 @@ def _parse_opf_spine_and_toc(zf: zipfile.ZipFile, opf_path: str) -> Tuple[List[s
 # ---------------------------------------------------------------------------
 
 def _is_page_number_tag(tag: Any) -> bool:
-    """Identifies Turath.io / Shamela / EPUB3 page-number elements."""
+    """Identifies Turath.io / Shamela / EPUB3 page-number and compact footer elements."""
+    tag_name = (getattr(tag, "name", None) or "").lower()
+    if tag_name == "footer":
+        txt = tag.get_text(" ", strip=True)
+        if txt and len(txt) <= 80:
+            return True
     if not hasattr(tag, "attrs") or not tag.attrs:
         return False
     epub_type = str(tag.attrs.get("epub:type") or tag.attrs.get("role") or "").lower()
@@ -551,14 +558,70 @@ def _is_page_number_tag(tag: Any) -> bool:
         classes = classes.split()
     for cls in classes:
         cls_l = str(cls).lower()
-        if cls_l in ("pagenumber", "page-number", "page_number", "pagebreak", "page-break", "pagenum", "pgnum"):
+        if cls_l in (
+            "pagenumber",
+            "page-number",
+            "page_number",
+            "pagebreak",
+            "page-break",
+            "pagenum",
+            "pgnum",
+            "pageno",
+            "page_no",
+        ):
             return True
         if "pagenumber" in cls_l or "page-number" in cls_l or "pagebreak" in cls_l:
             return True
+        if "footer" in cls_l:
+            txt = tag.get_text(" ", strip=True)
+            if txt and len(txt) <= 80:
+                return True
     tag_id = str(tag.attrs.get("id") or "").lower()
     if re.match(r"^(?:page_?|p-?)[0-9]+$", tag_id):
         return True
     return False
+
+
+def _apply_volume_and_page_marker(
+    cur_vol: int,
+    cur_page: Optional[int],
+    d_vol: Optional[int],
+    d_pg: Optional[int],
+    is_multi_volume: bool,
+) -> Tuple[int, Optional[int], bool]:
+    """
+    Deterministically updates (cur_vol, cur_page) from a detected (d_vol, d_pg) marker:
+      1. Explicit volume switch (from combined vol/page, footer, or TOC/heading) when is_multi_volume=True.
+      2. Automatic fallback: if a valid page-only marker resets to `1` after a higher page (> 10)
+         while is_multi_volume=True, automatically increments cur_vol += 1.
+      3. Standard page-number update.
+    Returns (new_vol, new_page, changed).
+    """
+    new_vol = cur_vol
+    new_page = cur_page
+    changed = False
+
+    if is_multi_volume and _is_valid_vol(d_vol) and d_vol != cur_vol:
+        new_vol = int(d_vol)  # type: ignore[arg-type]
+        new_page = int(d_pg) if _is_valid_page(d_pg) else None
+        changed = True
+    elif _is_valid_page(d_pg):
+        pg_int = int(d_pg)  # type: ignore[arg-type]
+        if (
+            is_multi_volume
+            and d_vol is None
+            and pg_int == 1
+            and cur_page is not None
+            and cur_page > 10
+        ):
+            new_vol = cur_vol + 1
+            new_page = 1
+            changed = True
+        elif pg_int != cur_page:
+            new_page = pg_int
+            changed = True
+
+    return new_vol, new_page, changed
 
 
 def _is_title_class_tag(tag: Any) -> bool:
@@ -611,11 +674,7 @@ def parse_chapter_streaming(
     # 0. Check TOC heading mapped to this spine file (e.g., "الجزء الرابع")
     if toc_heading and is_multi_volume:
         toc_vol, toc_pg = detect_volume_and_page_marker(toc_heading, is_heading=True)
-        if _is_valid_vol(toc_vol) and toc_vol != vol:
-            vol = toc_vol  # type: ignore[assignment]
-            page = toc_pg if _is_valid_page(toc_pg) else None
-        elif _is_valid_page(toc_pg):
-            page = toc_pg
+        vol, page, _ = _apply_volume_and_page_marker(vol, page, toc_vol, toc_pg, is_multi_volume)
 
     segments: List[Dict[str, Any]] = []
     chapter_title = toc_heading or f"Section {chapter_index}"
@@ -635,11 +694,7 @@ def parse_chapter_streaming(
                     if not toc_heading and len(t_text) < 200:
                         chapter_title = t_text
                     t_vol, t_pg = detect_volume_and_page_marker(t_text, is_heading=True)
-                    if is_multi_volume and _is_valid_vol(t_vol) and t_vol != vol:
-                        vol = t_vol  # type: ignore[assignment]
-                        page = t_pg if _is_valid_page(t_pg) else None
-                    elif _is_valid_page(t_pg):
-                        page = t_pg
+                    vol, page, _ = _apply_volume_and_page_marker(vol, page, t_vol, t_pg, is_multi_volume)
 
             body = soup.body if soup.body is not None else soup
 
@@ -721,35 +776,34 @@ def parse_chapter_streaming(
                 if not line:
                     continue
 
-                # Check if this line is an injected PageNumber / pagebreak marker sentinel
+                # Check if this line is an injected PageNumber / pagebreak / footer marker sentinel
                 if line in marker_lookup:
                     m_vol, m_pg = marker_lookup[line]
-                    if cur_lines:
-                        _flush_segment()
-                    if is_multi_volume and _is_valid_vol(m_vol) and m_vol != vol:
-                        vol = m_vol  # type: ignore[assignment]
-                        page = m_pg if _is_valid_page(m_pg) else None
-                    elif _is_valid_page(m_pg):
-                        page = m_pg
-                    seg_vol = vol
-                    seg_page = page
-                    char_accum = 0
+                    next_vol, next_page, changed = _apply_volume_and_page_marker(
+                        vol, page, m_vol, m_pg, is_multi_volume
+                    )
+                    if changed:
+                        if cur_lines:
+                            _flush_segment()
+                        vol = next_vol
+                        page = next_page
+                        seg_vol = vol
+                        seg_page = page
+                        char_accum = 0
                     continue
 
                 # Check for inline/heading volume or page markers in line text
                 line_is_heading = line in known_heading_set
                 d_vol, d_pg = detect_volume_and_page_marker(line, is_heading=line_is_heading)
-                vol_changed = is_multi_volume and _is_valid_vol(d_vol) and d_vol != vol
-                page_changed = _is_valid_page(d_pg) and d_pg != page
+                next_vol, next_page, changed = _apply_volume_and_page_marker(
+                    vol, page, d_vol, d_pg, is_multi_volume
+                )
 
-                if vol_changed or page_changed:
+                if changed:
                     if cur_lines:
                         _flush_segment()
-                    if vol_changed:
-                        vol = d_vol  # type: ignore[assignment]
-                        page = d_pg if _is_valid_page(d_pg) else None
-                    elif page_changed:
-                        page = d_pg
+                    vol = next_vol
+                    page = next_page
                     seg_vol = vol
                     seg_page = page
                     char_accum = 0
@@ -774,8 +828,52 @@ def parse_chapter_streaming(
             soup.decompose()
             del soup
     else:
-        # Pure-stdlib regex/HTML fallback when BeautifulSoup4 is not installed
-        clean_text = clean_html_to_arabic_text(raw_html)
+        # Pure-stdlib regex/HTML fallback when BeautifulSoup4 is not installed.
+        # Preserve epub:type="pagebreak" and PageNumber spans as explicit sentinel lines.
+        fallback_markers: Dict[str, Tuple[Optional[int], Optional[int]]] = {}
+        fb_counter = [0]
+
+        def _replace_pagebreak_attr(m: re.Match) -> str:
+            tag_str = m.group(0)
+            attrs_text = " ".join(re.findall(r'(?:title|data-page|data-volume|aria-label|id)=["\']([^"\']+)["\']', tag_str, re.IGNORECASE))
+            m_vol, m_pg = detect_volume_and_page_marker(attrs_text, is_page_span=True)
+            if m_vol is not None or m_pg is not None:
+                tok = f"__RAWIH_PG_MARKER_{fb_counter[0]}__"
+                fb_counter[0] += 1
+                fallback_markers[tok] = (m_vol, m_pg)
+                return f"\n{tok}\n"
+            return " "
+
+        def _replace_pagenum_tag(m: re.Match) -> str:
+            inner = re.sub(r"<[^>]+>", " ", html_lib.unescape(m.group(1)))
+            m_vol, m_pg = detect_volume_and_page_marker(inner, is_page_span=True)
+            if m_vol is not None or m_pg is not None:
+                tok = f"__RAWIH_PG_MARKER_{fb_counter[0]}__"
+                fb_counter[0] += 1
+                fallback_markers[tok] = (m_vol, m_pg)
+                return f"\n{tok}\n"
+            return m.group(0)
+
+        prepped_html = re.sub(
+            r'<[^>]+(?:epub:type|role)=["\'][^"\']*pagebreak[^"\']*["\'][^>]*/?>',
+            _replace_pagebreak_attr,
+            raw_html,
+            flags=re.IGNORECASE,
+        )
+        prepped_html = re.sub(
+            r'<span\b[^>]*class=["\'][^"\']*(?:PageNumber|page-number|page_number|pagebreak|pagenum)[^"\']*["\'][^>]*>(.*?)</span>',
+            _replace_pagenum_tag,
+            prepped_html,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+        prepped_html = re.sub(
+            r'<footer\b[^>]*>(.*?)</footer>',
+            _replace_pagenum_tag,
+            prepped_html,
+            flags=re.IGNORECASE | re.DOTALL,
+        )
+
+        clean_text = clean_html_to_arabic_text(prepped_html)
         cur_lines = []
         seg_vol = vol
         seg_page = page
@@ -784,10 +882,37 @@ def parse_chapter_streaming(
             line = line.strip()
             if not line:
                 continue
+            if line in fallback_markers:
+                m_vol, m_pg = fallback_markers[line]
+                next_vol, next_page, changed = _apply_volume_and_page_marker(
+                    vol, page, m_vol, m_pg, is_multi_volume
+                )
+                if changed:
+                    if cur_lines:
+                        txt = "\n".join(cur_lines).strip()
+                        if txt and _ARABIC_CHAR_RE.search(txt):
+                            segments.append(
+                                {
+                                    "volume_number": seg_vol,
+                                    "printed_page_number": seg_page,
+                                    "chapter_title": chapter_title[:255],
+                                    "text_arabic": txt,
+                                    "html_headings": [],
+                                }
+                            )
+                        cur_lines = []
+                    vol = next_vol
+                    page = next_page
+                    seg_vol = vol
+                    seg_page = page
+                    char_accum = 0
+                continue
+
             d_vol, d_pg = detect_volume_and_page_marker(line, is_heading=(len(line) <= 120))
-            vol_changed = is_multi_volume and _is_valid_vol(d_vol) and d_vol != vol
-            page_changed = _is_valid_page(d_pg) and d_pg != page
-            if vol_changed or page_changed:
+            next_vol, next_page, changed = _apply_volume_and_page_marker(
+                vol, page, d_vol, d_pg, is_multi_volume
+            )
+            if changed:
                 if cur_lines:
                     txt = "\n".join(cur_lines).strip()
                     if txt and _ARABIC_CHAR_RE.search(txt):
@@ -801,11 +926,8 @@ def parse_chapter_streaming(
                             }
                         )
                     cur_lines = []
-                if vol_changed:
-                    vol = d_vol  # type: ignore[assignment]
-                    page = d_pg if _is_valid_page(d_pg) else None
-                elif page_changed:
-                    page = d_pg
+                vol = next_vol
+                page = next_page
                 seg_vol = vol
                 seg_page = page
                 char_accum = 0

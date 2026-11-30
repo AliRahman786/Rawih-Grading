@@ -342,11 +342,11 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
       </div>
 
       <form id="uploadForm">
-        <!-- Combined Multi-Volume Toggle (Visible in EPUB Mode) -->
+        <!-- Combined Multi-Volume Toggle (EPUB Section Only) -->
         <label class="toggle-box" id="multiVolumeBox" for="isMultiVolume">
           <input id="isMultiVolume" name="is_multi_volume" type="checkbox" />
           <div>
-            <div class="toggle-title">Combined Multi-Volume EPUB (Auto-detect volumes)</div>
+            <div class="toggle-title">Combined Multi-Volume EPUB (Auto-detect all volumes)</div>
             <div class="toggle-desc">
               Enable for combined Turath.io / Shamela multi-volume editions (e.g., 35-volume <em>Mizan al-I'tidal</em>). Automatically detects volume &amp; page markers and upserts each volume in Neon PostgreSQL.
             </div>
@@ -383,11 +383,11 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
             <input id="authorDeathHijri" name="author_death_year_hijri" type="number" placeholder="748" />
           </div>
           <div id="epubFileWrap">
-            <label for="epubFile" id="epubFileLabel">EPUB File (.epub)</label>
-            <input id="epubFile" name="epub_file" type="file" accept=".epub,.zip,application/epub+zip" />
+            <label for="epubFile" id="epubFileLabel">EPUB File (.epub) *</label>
+            <input id="epubFile" name="file" type="file" accept=".epub,.zip,application/epub+zip" />
           </div>
-          <div id="pdfFileWrap">
-            <label for="pdfFile" id="pdfFileLabel">PDF File (.pdf) — Optional</label>
+          <div id="pdfFileWrap" class="hidden">
+            <label for="pdfFile" id="pdfFileLabel">PDF File (.pdf) *</label>
             <input id="pdfFile" name="pdf_file" type="file" accept=".pdf,application/pdf" />
           </div>
         </div>
@@ -457,12 +457,13 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
 
   <script>
     (function () {
-      // Unified non-blocking endpoint (HTTP 202 Accepted + live polling)
+      // EPUB non-blocking streaming endpoint (HTTP 202 Accepted + live polling)
+      const EPUB_UPLOAD_ENDPOINT = "/api/v1/admin/pdf/epub/upload";
+      // Existing Customer Library PDF endpoint (preserved untouched)
+      const PDF_LIBRARY_ENDPOINT = "/api/v1/admin/pdf/library";
+      // Unified multi-file admin endpoint & live job polling prefix
       const UNIFIED_UPLOAD_ENDPOINT = "/api/v1/admin/upload";
       const JOB_STATUS_ENDPOINT_PREFIX = "/api/v1/admin/jobs/";
-      // Legacy synchronous endpoints preserved for Android / direct API compatibility
-      const LEGACY_EPUB_ENDPOINT = "/api/v1/admin/pdf/epub/upload";
-      const LEGACY_PDF_LIBRARY_ENDPOINT = "/api/v1/admin/pdf/library";
       const POLL_INTERVAL_MS = 3000;
 
       // Hold admin bearer token in memory (never written to localStorage/sessionStorage)
@@ -488,6 +489,7 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
       const pdfFileWrap = document.getElementById("pdfFileWrap");
       const pdfFileLabel = document.getElementById("pdfFileLabel");
       const pdfFileInput = document.getElementById("pdfFile");
+      const jobStatsGrid = document.getElementById("jobStatsGrid");
       const uploadBtn = document.getElementById("uploadBtn");
       const uploadForm = document.getElementById("uploadForm");
       const refreshStatusBtn = document.getElementById("refreshStatusBtn");
@@ -537,13 +539,10 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
           volumeNumberInput.required = false;
           volumeNumberInput.disabled = true;
           volumeNumberWrap.classList.add("hidden");
-          pdfFileInput.value = "";
-          pdfFileWrap.classList.add("hidden");
         } else {
           volumeNumberInput.disabled = false;
           volumeNumberInput.required = true;
           volumeNumberWrap.classList.remove("hidden");
-          pdfFileWrap.classList.remove("hidden");
         }
       }
 
@@ -553,22 +552,24 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
           tabEpub.classList.add("active");
           tabPdf.classList.remove("active");
           modeHint.textContent =
-            "Search Index EPUB: Streams Arabic EPUB chapters in the background (zero timeouts, low RAM). Toggle Combined Multi-Volume mode to auto-detect 35+ volumes from a single EPUB. PDF upload is completely optional.";
+            "Search Index EPUB: Streams Arabic EPUB chapters in the background (zero timeouts, low RAM). Toggle Combined Multi-Volume mode to auto-detect all volumes from a single combined EPUB.";
           multiVolumeBox.classList.remove("hidden");
           epubFileWrap.classList.remove("hidden");
-          pdfFileLabel.textContent = "Optional Paired PDF (.pdf) — Optional";
-          uploadBtn.textContent = "Upload & Queue Background Indexing";
+          pdfFileInput.value = "";
+          pdfFileWrap.classList.add("hidden");
+          uploadBtn.textContent = "Upload & Index EPUB";
         } else {
           tabPdf.classList.add("active");
           tabEpub.classList.remove("active");
           modeHint.textContent =
-            "Customer Library PDF: Stores an image-based or facsimile PDF exclusively for Customer Digital Reading (zero OCR, never overwrites EPUB search index).";
+            "Customer Library PDF: Uploads an original reference PDF exclusively for Customer Digital Reading (zero OCR, never overwrites the EPUB search index).";
           isMultiVolumeCheckbox.checked = false;
           multiVolumeBox.classList.add("hidden");
           epubFileInput.value = "";
           epubFileWrap.classList.add("hidden");
-          pdfFileLabel.textContent = "PDF File (.pdf) — Optional if uploading EPUB";
-          uploadBtn.textContent = "Upload PDF to Digital Library";
+          pdfFileWrap.classList.remove("hidden");
+          pdfFileLabel.textContent = "PDF File (.pdf) *";
+          uploadBtn.textContent = "Upload PDF to Customer Library";
         }
         syncMultiVolumeState();
       }
@@ -641,9 +642,9 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
             email: data.user.email,
             role: data.user.role,
             endpoints: {
-              unified_async: UNIFIED_UPLOAD_ENDPOINT,
-              legacy_epub: LEGACY_EPUB_ENDPOINT,
-              legacy_pdf_library: LEGACY_PDF_LIBRARY_ENDPOINT
+              epub_async: EPUB_UPLOAD_ENDPOINT,
+              pdf_library: PDF_LIBRARY_ENDPOINT,
+              unified_async: UNIFIED_UPLOAD_ENDPOINT
             }
           });
           await fetchStorageStatus();
@@ -757,51 +758,122 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
           return;
         }
 
-        const isMulti = activeTab === "epub" && isMultiVolumeCheckbox.checked;
-        const epubFile = epubFileInput.files && epubFileInput.files[0] ? epubFileInput.files[0] : null;
-        const pdfFile = pdfFileInput.files && pdfFileInput.files[0] ? pdfFileInput.files[0] : null;
-
-        if (!epubFile && !pdfFile) {
-          logResult("Upload Blocked", "Please select an EPUB file and/or a PDF file to upload.");
-          return;
-        }
-        if (isMulti && !epubFile) {
-          logResult("Upload Blocked", "Combined Multi-Volume mode requires an EPUB file.");
-          return;
-        }
-
         const fd = new FormData();
         const bookId = document.getElementById("bookId").value.trim();
         const deathYear = document.getElementById("authorDeathHijri").value.trim();
         if (bookId) fd.append("book_id", bookId);
-        fd.append("is_multi_volume", isMulti ? "true" : "false");
-        if (!isMulti) {
-          fd.append("volume_number", volumeNumberInput.value || "1");
-        }
         fd.append("title_arabic", document.getElementById("titleArabic").value.trim());
         fd.append("title_english", document.getElementById("titleEnglish").value.trim());
         fd.append("author_arabic", document.getElementById("authorArabic").value.trim());
         fd.append("author_english", document.getElementById("authorEnglish").value.trim());
         if (deathYear) fd.append("author_death_year_hijri", deathYear);
-        if (epubFile) fd.append("epub_file", epubFile);
-        if (pdfFile && !isMulti) fd.append("pdf_file", pdfFile);
+
+        if (activeTab === "pdf") {
+          // Existing Customer Library PDF flow — preserved untouched
+          const pdfFile = pdfFileInput.files && pdfFileInput.files[0] ? pdfFileInput.files[0] : null;
+          if (!pdfFile) {
+            logResult("Upload Blocked", "Please select a PDF file to upload to the Customer Library.");
+            return;
+          }
+          fd.append("volume_number", volumeNumberInput.value || "1");
+          fd.append("file", pdfFile);
+
+          stopPolling();
+          uploadBtn.disabled = true;
+          progressWrap.style.display = "block";
+          jobStatsGrid.classList.add("hidden");
+          jobErrorBanner.style.display = "none";
+          uploadProgress.value = 0;
+          progressLabel.textContent = "Uploading PDF to Customer Library: 0%";
+          jobStatusBadge.textContent = "Uploading";
+          jobStatusBadge.className = "badge info";
+          jobMetaLine.textContent = "Uploading to " + PDF_LIBRARY_ENDPOINT + "...";
+
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", PDF_LIBRARY_ENDPOINT, true);
+          xhr.setRequestHeader("Authorization", "Bearer " + token);
+
+          xhr.upload.onprogress = (evt) => {
+            if (evt.lengthComputable) {
+              const pct = Math.round((evt.loaded / evt.total) * 100);
+              uploadProgress.value = pct;
+              progressLabel.textContent = pct < 100
+                ? ("Uploading PDF to Customer Library: " + pct + "%")
+                : "Upload Complete — Saving PDF...";
+            }
+          };
+
+          xhr.onload = () => {
+            uploadBtn.disabled = false;
+            let parsed;
+            try {
+              parsed = JSON.parse(xhr.responseText);
+            } catch (_) {
+              parsed = { raw: xhr.responseText };
+            }
+            if (xhr.status >= 200 && xhr.status < 300) {
+              uploadProgress.value = 100;
+              jobStatusBadge.textContent = "Saved";
+              jobStatusBadge.className = "badge ok";
+              progressLabel.textContent = "PDF Saved to Customer Library";
+              jobMetaLine.textContent = "Stored volume " + String(parsed.volume_number || volumeNumberInput.value || "1") + " for digital reading.";
+              logResult("Customer Library PDF Saved (HTTP " + xhr.status + ")", parsed);
+            } else {
+              jobStatusBadge.textContent = "Error (" + xhr.status + ")";
+              jobStatusBadge.className = "badge err";
+              progressLabel.textContent = "PDF Upload Failed (HTTP " + xhr.status + ")";
+              const errMsg = parsed.error?.message || parsed.detail || JSON.stringify(parsed);
+              jobErrorBanner.textContent = "Error: " + errMsg;
+              jobErrorBanner.style.display = "block";
+              logResult("Customer Library PDF Failed (HTTP " + xhr.status + ")", parsed);
+            }
+          };
+
+          xhr.onerror = () => {
+            uploadBtn.disabled = false;
+            jobStatusBadge.textContent = "Network Error";
+            jobStatusBadge.className = "badge err";
+            progressLabel.textContent = "Network Error";
+            jobErrorBanner.textContent = "Connection interrupted while uploading to " + PDF_LIBRARY_ENDPOINT;
+            jobErrorBanner.style.display = "block";
+            logResult("PDF Upload Network Error", "Connection interrupted while uploading to " + PDF_LIBRARY_ENDPOINT);
+          };
+
+          xhr.send(fd);
+          return;
+        }
+
+        // EPUB Section — non-blocking 1 MB chunked streaming + optional Combined Multi-Volume Auto-Detection
+        const isMulti = isMultiVolumeCheckbox.checked;
+        const epubFile = epubFileInput.files && epubFileInput.files[0] ? epubFileInput.files[0] : null;
+        if (!epubFile) {
+          logResult("Upload Blocked", "Please select an EPUB (.epub) file to upload.");
+          return;
+        }
+
+        fd.append("is_multi_volume", isMulti ? "true" : "false");
+        if (!isMulti) {
+          fd.append("volume_number", volumeNumberInput.value || "1");
+        }
+        fd.append("file", epubFile);
 
         stopPolling();
         uploadBtn.disabled = true;
         progressWrap.style.display = "block";
+        jobStatsGrid.classList.remove("hidden");
         jobErrorBanner.style.display = "none";
         uploadProgress.value = 0;
-        progressLabel.textContent = "Uploading to Server: 0%";
+        progressLabel.textContent = "Uploading EPUB to Server: 0%";
         jobStatusBadge.textContent = "Uploading";
         jobStatusBadge.className = "badge info";
         statVolumes.textContent = "0";
         statChapters.textContent = "0 / 0";
         statPages.textContent = "0";
         statEntries.textContent = "0";
-        jobMetaLine.textContent = "Streaming file in 1 MB chunks to server...";
+        jobMetaLine.textContent = "Streaming EPUB in 1 MB chunks to " + EPUB_UPLOAD_ENDPOINT + "...";
 
         const xhr = new XMLHttpRequest();
-        xhr.open("POST", UNIFIED_UPLOAD_ENDPOINT, true);
+        xhr.open("POST", EPUB_UPLOAD_ENDPOINT, true);
         xhr.setRequestHeader("Authorization", "Bearer " + token);
 
         xhr.upload.onprogress = (evt) => {
@@ -809,8 +881,8 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
             const pct = Math.round((evt.loaded / evt.total) * 100);
             uploadProgress.value = pct;
             progressLabel.textContent = pct < 100
-              ? ("Uploading to Server: " + pct + "%")
-              : "Upload Complete — Queuing Background Job...";
+              ? ("Uploading EPUB to Server: " + pct + "%")
+              : "Upload Complete — Queuing Background Indexing...";
           }
         };
 
@@ -822,7 +894,7 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
             parsed = { raw: xhr.responseText };
           }
           if (xhr.status === 202 || (xhr.status >= 200 && xhr.status < 300 && parsed.job_id)) {
-            logResult("Upload Accepted (HTTP " + xhr.status + ")", parsed);
+            logResult("EPUB Upload Accepted (HTTP " + xhr.status + ")", parsed);
             renderJobProgress({
               job_id: parsed.job_id,
               book_id: parsed.book_id,
@@ -833,18 +905,18 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
               total_chapters: 0,
               pages_indexed: 0,
               entries_indexed: 0,
-              message: parsed.message || "Queued for background processing..."
+              message: parsed.message || "Queued for streaming EPUB indexing..."
             });
             startJobPolling(parsed.job_id);
           } else {
             uploadBtn.disabled = false;
             jobStatusBadge.textContent = "Error (" + xhr.status + ")";
             jobStatusBadge.className = "badge err";
-            progressLabel.textContent = "Upload Rejected (HTTP " + xhr.status + ")";
+            progressLabel.textContent = "EPUB Upload Rejected (HTTP " + xhr.status + ")";
             const errMsg = parsed.error?.message || parsed.detail || JSON.stringify(parsed);
             jobErrorBanner.textContent = "Error: " + errMsg;
             jobErrorBanner.style.display = "block";
-            logResult("Upload Failed (HTTP " + xhr.status + ")", parsed);
+            logResult("EPUB Upload Failed (HTTP " + xhr.status + ")", parsed);
           }
         };
 
@@ -853,9 +925,9 @@ _ADMIN_PORTAL_HTML = """<!DOCTYPE html>
           jobStatusBadge.textContent = "Network Error";
           jobStatusBadge.className = "badge err";
           progressLabel.textContent = "Network Error";
-          jobErrorBanner.textContent = "Connection interrupted while uploading to " + UNIFIED_UPLOAD_ENDPOINT;
+          jobErrorBanner.textContent = "Connection interrupted while uploading to " + EPUB_UPLOAD_ENDPOINT;
           jobErrorBanner.style.display = "block";
-          logResult("Upload Network Error", "Connection interrupted while uploading to " + UNIFIED_UPLOAD_ENDPOINT);
+          logResult("EPUB Upload Network Error", "Connection interrupted while uploading to " + EPUB_UPLOAD_ENDPOINT);
         };
 
         xhr.send(fd);

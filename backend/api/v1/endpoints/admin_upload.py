@@ -1,6 +1,11 @@
+import asyncio
+import hashlib
 import logging
+import os
 import re
-from typing import Optional
+import tempfile
+import uuid as _uuid
+from typing import List, Optional, Tuple
 from backend.api.fastapi_compat import APIRouter, Depends, HTTPException, status
 try:
     from fastapi import BackgroundTasks, File, Form, UploadFile
@@ -10,17 +15,26 @@ except ImportError:
     UploadFile = object
 
 try:
+    import aiofiles
+    _HAS_AIOFILES = True
+except ImportError:
+    aiofiles = None  # type: ignore
+    _HAS_AIOFILES = False
+
+try:
     from sqlalchemy.orm import Session
     from backend.database import get_db
     from backend.models.book import Book, BookPage, BookVolume
+    from backend.models.index_job import IndexJob
 except ImportError:
     Session = None
     get_db = lambda: None
-    Book = BookPage = BookVolume = None
+    Book = BookPage = BookVolume = IndexJob = None
 
 from backend.api.v1.endpoints.auth import require_admin
 from backend.schemas.book import BookCreate, BookVolumeRead
 from backend.schemas.epub import EpubUploadResponse
+from backend.schemas.index_job import AdminJobStatusResponse, AdminUploadAcceptedResponse
 from backend.schemas.pdf_upload import (
     PdfUploadMetadata,
     PdfUploadResponse,
@@ -30,6 +44,11 @@ from backend.schemas.user import UserProfileResponse
 from backend.services.indexing_pipeline import BookIndexingPipeline
 from backend.services.pdf_validator import MAX_PDF_SIZE_BYTES, PdfValidationService
 from backend.services.storage_service import StorageService
+from backend.workers.streaming_epub_worker import (
+    build_progress_payload,
+    process_admin_upload_job,
+    serialize_job_status,
+)
 
 logger = logging.getLogger("rawihgrading.admin_upload")
 router = APIRouter()
@@ -299,72 +318,212 @@ upload_and_process_pdf = upload_and_index_pdf
 
 @router.post(
     "/epub/upload",
-    response_model=EpubUploadResponse,
-    status_code=status.HTTP_201_CREATED,
-    summary="Index Arabic EPUB Book for Search Engine (Admin Only)",
+    response_model=AdminUploadAcceptedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Non-Blocking Arabic EPUB Upload & Multi-Volume Streaming Indexer (Admin Only)",
     description=(
-        "EPUB – Search Engine Only: Uploads and indexes an Arabic EPUB file. "
-        "Extracts Arabic text, chapter headings, and printed page numbers. "
-        "Indexes content for narrator search and AI analysis. "
-        "Uses manually entered book metadata (title, author, volume number)."
-    )
+        "EPUB – Search Engine Only: Streams an uploaded single-volume or combined multi-volume "
+        "Arabic EPUB directly to `/tmp/` in 1 MB chunks, queues an `IndexJob` row in Neon PostgreSQL, "
+        "schedules the synchronous streaming background worker, and immediately returns HTTP 202 Accepted."
+    ),
 )
 async def upload_and_index_epub(
+    background_tasks: BackgroundTasks,
     file: UploadFile = File(..., description="Arabic reference book EPUB file"),
     title_arabic: str = Form(..., description="Canonical Arabic title"),
     title_english: str = Form(..., description="English transliterated title"),
     author_arabic: str = Form(..., description="Author's name in Arabic"),
     author_english: str = Form(..., description="Author's name in English"),
-    volume_number: int = Form(1, description="Volume number of multi-volume work"),
+    volume_number: Optional[int] = Form(None, description="Volume number (optional when is_multi_volume is true)"),
+    is_multi_volume: bool = Form(False, description="Auto-detect all volumes inside a combined multi-volume EPUB"),
     book_id: Optional[str] = Form(None, description="Optional explicit book slug or ID"),
     author_death_year_hijri: Optional[int] = Form(None, description="Author death year (Hijri)"),
     current_admin: UserProfileResponse = Depends(require_admin),
     db: Session = Depends(get_db),
 ):
+    volume_number = _unwrap_form(volume_number, None)
+    is_multi_volume = bool(_unwrap_form(is_multi_volume, False))
+    book_id = _unwrap_form(book_id, None)
+    author_death_year_hijri = _unwrap_form(author_death_year_hijri, None)
+    title_arabic = (_unwrap_form(title_arabic, "") or "").strip()
+    title_english = (_unwrap_form(title_english, "") or "").strip()
+    author_arabic = (_unwrap_form(author_arabic, "") or "").strip()
+    author_english = (_unwrap_form(author_english, "") or "").strip()
+
     filename = getattr(file, "filename", None) or "book.epub"
     if not (filename.lower().endswith(".epub") or filename.lower().endswith(".zip")):
+        try:
+            await file.close()
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Uploaded file must be a valid .epub archive.",
         )
 
-    file_bytes = await read_upload_file_chunked(file)
-    if not file_bytes:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Uploaded EPUB file is empty.",
-        )
+    if not is_multi_volume:
+        if volume_number is None:
+            volume_number = 1
+        elif int(volume_number) < 1:
+            try:
+                await file.close()
+            except Exception:
+                pass
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="'volume_number' must be >= 1 when 'is_multi_volume' is false.",
+            )
+        else:
+            volume_number = int(volume_number)
+    else:
+        volume_number = None
 
-    try:
-        return BookIndexingPipeline.index_epub_volume(
-            db=db,
-            epub_bytes=file_bytes,
-            title_arabic=title_arabic,
-            title_english=title_english,
-            author_arabic=author_arabic,
-            author_english=author_english,
-            volume_number=volume_number,
-            book_id=book_id,
-            author_death_year_hijri=author_death_year_hijri,
-            user_id=getattr(current_admin, "id", None),
-            filename=filename,
-        )
-    except ValueError as val_err:
-        raise HTTPException(
-            status_code=status.HTTP_400_BAD_REQUEST,
-            detail=str(val_err),
-        )
-    except RuntimeError as storage_err:
-        logger.error(f"Cloud storage failure during EPUB upload '{filename}': {storage_err}")
+    if db is None:
+        try:
+            await file.close()
+        except Exception:
+            pass
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-            detail=str(storage_err),
+            detail="Database session is unavailable.",
         )
+
+    clean_book_id = (book_id or "").strip() or None
+    if clean_book_id is not None:
+        if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", clean_book_id) or ".." in clean_book_id:
+            try:
+                await file.close()
+            except Exception:
+                pass
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Invalid 'book_id': only letters, digits, hyphens, underscores, and dots (no '..') are permitted.",
+            )
+
+    epub_tmp_path: Optional[str] = None
+    try:
+        # Stream .epub to /tmp in 1 MB chunks (never calls await file.read() into RAM)
+        epub_tmp_path, epub_size, epub_sha, epub_orig_name = await stream_upload_to_tmp(
+            file,
+            suffix=".epub",
+            expected_magic=b"PK",
+            file_label="EPUB",
+        )
+
+        # Resolve or create canonical Book record
+        book = None
+        if clean_book_id:
+            book = db.query(Book).filter(Book.id == clean_book_id).first()
+            if not book:
+                book = db.query(Book).filter(Book.slug == clean_book_id).first()
+        if not book and title_english:
+            book = db.query(Book).filter(Book.slug == slugify(title_english)).first()
+
+        if not book:
+            if not title_arabic or not title_english or not author_arabic or not author_english:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Arabic/English title and author fields are required when creating a new book.",
+                )
+            resolved_slug = slugify(title_english)
+            assigned_id = clean_book_id or resolved_slug
+            if db.query(Book).filter(Book.id == assigned_id).first():
+                assigned_id = f"{assigned_id}-{_uuid.uuid4().hex[:6]}"
+            if db.query(Book).filter(Book.slug == resolved_slug).first():
+                resolved_slug = f"{resolved_slug}-{_uuid.uuid4().hex[:6]}"
+
+            book = Book(
+                id=assigned_id,
+                slug=resolved_slug,
+                title_arabic=title_arabic,
+                title_english=title_english,
+                author_arabic=author_arabic,
+                author_english=author_english,
+                author_death_year_hijri=author_death_year_hijri,
+                total_volumes=max(1, int(volume_number or 1)),
+                is_verified=False,
+            )
+            db.add(book)
+            db.flush()
+        else:
+            if volume_number and volume_number > int(getattr(book, "total_volumes", 1) or 1):
+                book.total_volumes = volume_number
+            db.flush()
+
+        job_id = str(_uuid.uuid4())
+        job = IndexJob(
+            id=job_id,
+            book_id=book.id,
+            volume_id=None,
+            initiated_by_user_id=getattr(current_admin, "id", None),
+            status="queued",
+            retry_count=0,
+            max_retries=3,
+            total_pages_detected=0,
+            pages_processed=0,
+            ocr_pages_processed=0,
+            pages_needing_manual_review=0,
+            statements_extracted=0,
+            overall_quality_score=100,
+            processing_log=build_progress_payload(
+                job_type="unified_admin_upload",
+                is_multi_volume=is_multi_volume,
+                volumes_detected=0,
+                detected_volumes=[],
+                current_volume=1 if is_multi_volume else volume_number,
+                chapters_processed=0,
+                total_chapters=0,
+                pages_indexed=0,
+                entries_indexed=0,
+                has_epub=True,
+                has_pdf=False,
+                message="Queued for streaming EPUB background indexing.",
+            ),
+        )
+        db.add(job)
+        db.commit()
+
+        # Schedule synchronous `def` worker in Starlette threadpool (zero event-loop blocking)
+        background_tasks.add_task(
+            process_admin_upload_job,
+            job_id=job_id,
+            book_id=book.id,
+            is_multi_volume=is_multi_volume,
+            volume_number=volume_number,
+            epub_tmp_path=epub_tmp_path,
+            epub_original_filename=epub_orig_name,
+            epub_sha256=epub_sha,
+            epub_size_bytes=epub_size,
+            pdf_tmp_path=None,
+        )
+
+        return AdminUploadAcceptedResponse(
+            job_id=job_id,
+            book_id=book.id,
+            status="queued",
+            is_multi_volume=is_multi_volume,
+            volume_number=volume_number,
+            has_epub=True,
+            has_pdf=False,
+            message=(
+                "Combined multi-volume EPUB queued for streaming auto-detection & indexing."
+                if is_multi_volume
+                else "Single-volume EPUB queued for streaming background indexing."
+            ),
+        )
+    except HTTPException:
+        _safe_unlink(epub_tmp_path)
+        raise
     except Exception as exc:
-        logger.error(f"Failed to index EPUB '{filename}': {exc}", exc_info=True)
+        _safe_unlink(epub_tmp_path)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logger.exception("Failed to queue EPUB upload '%s': %s", filename, exc)
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
-            detail=f"Failed to index EPUB volume: {str(exc)}",
+            detail=f"Failed to queue EPUB indexing job: {type(exc).__name__}: {str(exc)[:240]}",
         )
 
 
@@ -467,31 +626,6 @@ async def upload_pdf_to_customer_library(
 #   - GET  /api/v1/admin/jobs/{job_id}
 #   - GET  /api/v1/admin/jobs
 # =============================================================================
-
-import asyncio
-import hashlib
-import tempfile
-import uuid as _uuid
-from typing import List, Tuple
-
-try:
-    import aiofiles
-    _HAS_AIOFILES = True
-except ImportError:
-    aiofiles = None  # type: ignore
-    _HAS_AIOFILES = False
-
-try:
-    from backend.models.index_job import IndexJob
-except ImportError:
-    IndexJob = None  # type: ignore
-
-from backend.schemas.index_job import AdminJobStatusResponse, AdminUploadAcceptedResponse
-from backend.workers.streaming_epub_worker import (
-    build_progress_payload,
-    process_admin_upload_job,
-    serialize_job_status,
-)
 
 admin_router = APIRouter()
 

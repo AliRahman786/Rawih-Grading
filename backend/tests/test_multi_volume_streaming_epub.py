@@ -270,6 +270,85 @@ class TestStreamingChapterParserAndEpubSpine(unittest.TestCase):
             if os.path.exists(epub_path):
                 os.unlink(epub_path)
 
+    def test_automatic_page_reset_fallback_and_no_double_increment(self):
+        # Chapter 1: Volume 1 progresses from page 1 to page 45, then resets to page 1 (Arabic-Indic '١')
+        # without any volume heading -> automatic fallback must increment volume to 2.
+        ch1 = """<!DOCTYPE html>
+<html lang="ar" dir="rtl"><body>
+  <span epub:type="pagebreak" id="page_1" title="1"/>
+  <p>مقدمة الجزء الأول في الجرح والتعديل.</p>
+  <span epub:type="pagebreak" id="page_45" title="45"/>
+  <p>آخر ترجمة في الجزء الأول من الكتاب.</p>
+  <span class="PageNumber">١</span>
+  <p>أول ترجمة في الجزء الثاني بعد رجوع الترقيم إلى واحد.</p>
+</body></html>
+"""
+        segs1, cur_vol, cur_pg, _ = parse_chapter_streaming(
+            raw_html=ch1,
+            current_volume=1,
+            current_page=None,
+            is_multi_volume=True,
+            chapter_index=1,
+        )
+        self.assertEqual(cur_vol, 2)
+        self.assertEqual(cur_pg, 1)
+        self.assertEqual([s["volume_number"] for s in segs1], [1, 1, 2])
+        self.assertEqual([s["printed_page_number"] for s in segs1], [1, 45, 1])
+
+        # Chapter 2: Volume 2 advances to page 30, then explicit heading "الجزء الثالث" switches
+        # to volume 3 followed immediately by page 1 -> MUST NOT double-increment to volume 4!
+        ch2 = """<!DOCTYPE html>
+<html lang="ar" dir="rtl"><body>
+  <footer>2/30</footer>
+  <p>صفحة ثلاثون من الجزء الثاني.</p>
+  <h1>الجزء الثالث</h1>
+  <span class="PageNumber">1</span>
+  <p>أول صفحة في الجزء الثالث مع عنوان صريح.</p>
+</body></html>
+"""
+        segs2, cur_vol, cur_pg, _ = parse_chapter_streaming(
+            raw_html=ch2,
+            current_volume=cur_vol,
+            current_page=cur_pg,
+            is_multi_volume=True,
+            chapter_index=2,
+        )
+        self.assertEqual(cur_vol, 3)
+        self.assertEqual(cur_pg, 1)
+        self.assertEqual({s["volume_number"] for s in segs2}, {2, 3})
+
+        # Chapter 3: Small preface reset (page 4 -> page 1, <= 10) must NOT falsely bump volume!
+        ch3 = """<!DOCTYPE html>
+<html lang="ar" dir="rtl"><body>
+  <span class="PageNumber">4</span>
+  <p>مقدمة قصيرة في الصفحة الرابعة.</p>
+  <span class="PageNumber">1</span>
+  <p>بداية المتن بعد مقدمة قصيرة من أربع صفحات.</p>
+</body></html>
+"""
+        segs3, cur_vol, cur_pg, _ = parse_chapter_streaming(
+            raw_html=ch3,
+            current_volume=cur_vol,
+            current_page=cur_pg,
+            is_multi_volume=True,
+            chapter_index=3,
+        )
+        self.assertEqual(cur_vol, 3)
+        self.assertEqual(cur_pg, 1)
+        self.assertEqual({s["volume_number"] for s in segs3}, {3})
+
+        # Single-volume mode (is_multi_volume=False) must NEVER increment volume on page reset
+        segs_single, sv, sp, _ = parse_chapter_streaming(
+            raw_html=ch1,
+            current_volume=5,
+            current_page=None,
+            is_multi_volume=False,
+            chapter_index=1,
+        )
+        self.assertEqual(sv, 5)
+        self.assertEqual(sp, 1)
+        self.assertEqual({s["volume_number"] for s in segs_single}, {5})
+
     def test_progress_payload_and_serializer(self):
         raw = build_progress_payload(
             is_multi_volume=True,
@@ -358,14 +437,15 @@ class TestStreamingChapterParserAndEpubSpine(unittest.TestCase):
 class TestAdminPortalHtmlAndDatabaseConfig(unittest.TestCase):
     def test_admin_portal_html_features_and_legacy_compat(self):
         html = _ADMIN_PORTAL_HTML
-        # New multi-volume, optional PDF, 202 polling requirements
-        self.assertIn("Combined Multi-Volume EPUB (Auto-detect volumes)", html)
+        # EPUB multi-volume checkbox, 202 polling, and dedicated EPUB endpoint
+        self.assertIn("Combined Multi-Volume EPUB (Auto-detect all volumes)", html)
         self.assertIn('name="is_multi_volume"', html)
-        self.assertIn("/api/v1/admin/upload", html)
+        self.assertIn('const EPUB_UPLOAD_ENDPOINT = "/api/v1/admin/pdf/epub/upload";', html)
+        self.assertIn('const PDF_LIBRARY_ENDPOINT = "/api/v1/admin/pdf/library";', html)
         self.assertIn("/api/v1/admin/jobs/", html)
         self.assertIn("POLL_INTERVAL_MS = 3000", html)
 
-        # PDF file input MUST NOT have `required` attribute
+        # PDF file input MUST NOT block EPUB submission with HTML `required`
         pdf_input_match = re.search(r'<input[^>]*id="pdfFile"[^>]*>', html)
         self.assertIsNotNone(pdf_input_match)
         self.assertNotIn("required", pdf_input_match.group(0).lower())
