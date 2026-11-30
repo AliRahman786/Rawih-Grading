@@ -227,24 +227,35 @@ if create_engine is not None:
         connect_args = {"check_same_thread": False}
         engine = create_engine(
             database_url,
-            connect_args=connect_args
+            connect_args=connect_args,
         )
     else:
+        is_local_pg = any(host in database_url for host in ("@localhost", "@127.0.0.1", "@postgres:"))
+        connect_args = {
+            "connect_timeout": 15,
+            "keepalives": 1,
+            "keepalives_idle": 30,
+            "keepalives_interval": 10,
+            "keepalives_count": 3,
+        }
+        if not is_local_pg and "sslmode=" not in database_url:
+            connect_args["sslmode"] = "require"
         try:
             engine = create_engine(
                 database_url,
                 pool_size=settings.DB_POOL_SIZE,
                 max_overflow=settings.DB_MAX_OVERFLOW,
-                pool_pre_ping=settings.DB_POOL_PRE_PING,
+                pool_pre_ping=True,
                 pool_timeout=settings.DB_POOL_TIMEOUT,
                 pool_recycle=240,
-                connect_args=connect_args
+                pool_use_lifo=True,
+                connect_args=connect_args,
             )
         except ModuleNotFoundError:
             logger.warning("PostgreSQL driver (psycopg2) not installed in current environment; using SQLite in-memory engine fallback.")
             engine = create_engine(
                 "sqlite:///:memory:",
-                connect_args={"check_same_thread": False}
+                connect_args={"check_same_thread": False},
             )
     SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 else:
@@ -252,6 +263,16 @@ else:
     SessionLocal = None
 
 Base = declarative_base()
+
+
+def create_worker_session() -> Session:
+    """
+    Opens a brand-new, independent SQLAlchemy Session for background worker threads.
+    Background tasks MUST NEVER reuse a FastAPI request-scoped database session.
+    """
+    if SessionLocal is None:
+        raise RuntimeError("Database SessionLocal is not configured.")
+    return SessionLocal()
 
 
 def get_db() -> Generator[Session, None, None]:

@@ -50,3 +50,43 @@ class IndexDashboardResponse(BaseModel):
             ]
         super().__init__(**data)
 
+
+class AdminUploadAcceptedResponse(BaseModel):
+    job_id: str
+    book_id: str
+    status: str = Field(default="queued", description="Initial job state ('queued')")
+    is_multi_volume: bool = False
+    volume_number: Optional[int] = None
+    has_epub: bool = False
+    has_pdf: bool = False
+    message: str = "Upload accepted and queued for background processing."
+
+
+class AdminJobStatusResponse(BaseModel):
+    job_id: str
+    id: str
+    book_id: str
+    volume_id: Optional[str] = None
+    status: str = Field(..., description="'queued', 'pending', 'processing', 'completed', or 'failed'")
+    is_multi_volume: bool = False
+    volumes_detected: int = 0
+    detected_volumes: List[int] = []
+    current_volume: Optional[int] = None
+    chapters_processed: int = 0
+    total_chapters: int = 0
+    pages_indexed: int = 0
+    entries_indexed: int = 0
+    has_epub: bool = False
+    has_pdf: bool = False
+    pdf_status: Optional[str] = None
+    epub_storage_uri: Optional[str] = None
+    pdf_storage_uri: Optional[str] = None
+    progress_percent: int = 0
+    message: str = ""
+    error_message: Optional[str] = None
+    error_log: Optional[str] = None
+    started_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+    created_at: Optional[datetime] = None
+    updated_at: Optional[datetime] = None
+

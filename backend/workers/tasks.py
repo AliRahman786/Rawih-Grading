@@ -13,12 +13,13 @@ from typing import Any, Dict, List, Optional
 try:
     from sqlalchemy.orm import Session
     from backend.database import SessionLocal
+    from backend.models.book import Book, BookVolume
+    from backend.models.index_job import IndexJob
 except ImportError:
     Session = Any  # type: ignore
     SessionLocal = None
+    Book = BookVolume = IndexJob = None  # type: ignore
 
-from backend.models.book import Book, BookVolume
-from backend.models.index_job import IndexJob
 from backend.services.indexing_pipeline import BookIndexingPipeline
 from backend.services.storage_service import StorageService
 
@@ -175,6 +176,15 @@ def recover_incomplete_jobs(
             .all()
         )
         for job in candidates:
+            raw_log = (getattr(job, "processing_log", None) or "").strip()
+            if '"job_type": "unified_admin_upload"' in raw_log or '"job_type":"unified_admin_upload"' in raw_log:
+                # Streaming EPUB uploads stage temporary files in ephemeral /tmp/;
+                # if interrupted by a container restart, mark cleanly as failed rather than trying PDF OCR.
+                job.status = "failed"
+                job.error_log = "Background EPUB indexing was interrupted by a server restart. Please re-upload."
+                job.completed_at = datetime.now(timezone.utc)
+                db.commit()
+                continue
             try:
                 res = execute_pdf_indexing_job(
                     job_id=job.id,
@@ -193,6 +203,9 @@ def recover_incomplete_jobs(
     finally:
         if owns_session:
             db.close()
+
+
+from backend.workers.streaming_epub_worker import process_admin_upload_job  # noqa: E402, F401
 
 
 def process_uploaded_pdf_stub(

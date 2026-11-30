@@ -459,3 +459,471 @@ async def upload_pdf_to_customer_library(
             detail=f"Failed to save PDF to Customer Library: {str(exc)}",
         )
 
+
+# =============================================================================
+# Non-Blocking Unified Admin Upload & Live Background Job Polling API
+# Mounted at `/api/v1/admin` in backend/api/v1/router.py:
+#   - POST /api/v1/admin/upload       (HTTP 202 Accepted)
+#   - GET  /api/v1/admin/jobs/{job_id}
+#   - GET  /api/v1/admin/jobs
+# =============================================================================
+
+import asyncio
+import hashlib
+import tempfile
+import uuid as _uuid
+from typing import List, Tuple
+
+try:
+    import aiofiles
+    _HAS_AIOFILES = True
+except ImportError:
+    aiofiles = None  # type: ignore
+    _HAS_AIOFILES = False
+
+try:
+    from backend.models.index_job import IndexJob
+except ImportError:
+    IndexJob = None  # type: ignore
+
+from backend.schemas.index_job import AdminJobStatusResponse, AdminUploadAcceptedResponse
+from backend.workers.streaming_epub_worker import (
+    build_progress_payload,
+    process_admin_upload_job,
+    serialize_job_status,
+)
+
+admin_router = APIRouter()
+
+STREAM_UPLOAD_CHUNK_BYTES = 1024 * 1024  # 1 MB chunks (zero full-file RAM buffering)
+MAX_STREAM_UPLOAD_BYTES = 500 * 1024 * 1024  # 500 MB cap for 35+ volume combined EPUBs / large PDFs
+
+
+def _safe_unlink(path: Optional[str]) -> None:
+    if path:
+        try:
+            if os.path.exists(path):
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+def _write_bytes_sync(fh, data: bytes) -> None:
+    fh.write(data)
+
+
+async def stream_upload_to_tmp(
+    upload_file: UploadFile,
+    *,
+    suffix: str,
+    expected_magic: bytes,
+    file_label: str,
+    max_bytes: int = MAX_STREAM_UPLOAD_BYTES,
+    chunk_size: int = STREAM_UPLOAD_CHUNK_BYTES,
+) -> Tuple[str, int, str, str]:
+    """
+    Streams an incoming FastAPI `UploadFile` directly to a unique server-generated file
+    inside `/tmp/` in 1 MB chunks using `aiofiles` (or non-blocking thread writes),
+    verifying magic bytes on the first chunk, computing incremental SHA-256, enforcing
+    size limits, and ALWAYS closing the `UploadFile` immediately after streaming.
+
+    Returns: (tmp_path, total_bytes, sha256_hex, original_filename)
+    """
+    original_filename = os.path.basename((getattr(upload_file, "filename", None) or f"upload{suffix}").replace("\\", "/"))
+    tmp_dir = tempfile.gettempdir()
+    tmp_path = os.path.join(tmp_dir, f"rawih_upload_{_uuid.uuid4().hex}{suffix}")
+
+    hasher = hashlib.sha256()
+    total_bytes = 0
+    first_chunk_checked = False
+
+    try:
+        if _HAS_AIOFILES and aiofiles is not None:
+            async with aiofiles.open(tmp_path, "wb") as out_file:
+                while True:
+                    chunk = await upload_file.read(chunk_size)
+                    if not chunk:
+                        break
+                    if not first_chunk_checked:
+                        first_chunk_checked = True
+                        if expected_magic and not chunk.startswith(expected_magic):
+                            raise HTTPException(
+                                status_code=status.HTTP_400_BAD_REQUEST,
+                                detail=f"Uploaded {file_label} does not have a valid file header.",
+                            )
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail=f"Uploaded {file_label} exceeds maximum size limit of {max_bytes // (1024 * 1024)} MB.",
+                        )
+                    hasher.update(chunk)
+                    await out_file.write(chunk)
+        else:
+            with open(tmp_path, "wb") as out_file:
+                while True:
+                    chunk = await upload_file.read(chunk_size)
+                    if not chunk:
+                        break
+                    if not first_chunk_checked:
+                        first_chunk_checked = True
+                        if expected_magic and not chunk.startswith(expected_magic):
+                            raise HTTPException(
+                                status_code=status.HTTP_400_BAD_REQUEST,
+                                detail=f"Uploaded {file_label} does not have a valid file header.",
+                            )
+                    total_bytes += len(chunk)
+                    if total_bytes > max_bytes:
+                        raise HTTPException(
+                            status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE,
+                            detail=f"Uploaded {file_label} exceeds maximum size limit of {max_bytes // (1024 * 1024)} MB.",
+                        )
+                    hasher.update(chunk)
+                    await asyncio.to_thread(_write_bytes_sync, out_file, chunk)
+
+        if total_bytes == 0:
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail=f"Uploaded {file_label} file is empty.",
+            )
+
+        return tmp_path, total_bytes, hasher.hexdigest(), original_filename
+    except Exception:
+        _safe_unlink(tmp_path)
+        raise
+    finally:
+        try:
+            await upload_file.close()
+        except Exception:
+            pass
+
+
+@admin_router.post(
+    "/upload",
+    response_model=AdminUploadAcceptedResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    summary="Non-Blocking Admin Upload (Single or Combined Multi-Volume EPUB + Optional PDF)",
+    description=(
+        "Streams uploaded EPUB and/or optional PDF files in 1 MB chunks to `/tmp/`, "
+        "creates a queued `IndexJob` record in Neon PostgreSQL, schedules a synchronous "
+        "streaming background worker thread, and immediately returns HTTP 202 Accepted."
+    ),
+)
+async def unified_admin_upload(
+    background_tasks: BackgroundTasks,
+    epub_file: Optional[UploadFile] = File(None, description="Optional Arabic EPUB file (single-volume or combined multi-volume)"),
+    pdf_file: Optional[UploadFile] = File(None, description="Optional Digital Library PDF file (zero OCR)"),
+    volume_number: Optional[int] = Form(None, description="Volume number (required when is_multi_volume is false)"),
+    is_multi_volume: bool = Form(False, description="Auto-detect volumes inside a combined multi-volume EPUB"),
+    title_arabic: Optional[str] = Form(None, description="Canonical Arabic book title"),
+    title_english: Optional[str] = Form(None, description="English transliterated book title"),
+    author_arabic: Optional[str] = Form(None, description="Author name in Arabic"),
+    author_english: Optional[str] = Form(None, description="Author name in English"),
+    book_id: Optional[str] = Form(None, description="Optional existing or explicit book ID / slug"),
+    author_death_year_hijri: Optional[int] = Form(None, description="Author Hijri death year (optional)"),
+    edition: Optional[str] = Form(None, description="Edition info (optional)"),
+    publisher: Optional[str] = Form(None, description="Publisher info (optional)"),
+    current_admin: UserProfileResponse = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    # Unwrap Form defaults if invoked directly in unit tests
+    volume_number = _unwrap_form(volume_number, None)
+    is_multi_volume = bool(_unwrap_form(is_multi_volume, False))
+    title_arabic = _unwrap_form(title_arabic, None)
+    title_english = _unwrap_form(title_english, None)
+    author_arabic = _unwrap_form(author_arabic, None)
+    author_english = _unwrap_form(author_english, None)
+    book_id = _unwrap_form(book_id, None)
+    author_death_year_hijri = _unwrap_form(author_death_year_hijri, None)
+    edition = _unwrap_form(edition, None)
+    publisher = _unwrap_form(publisher, None)
+
+    # Normalize unselected browser file inputs (empty filename) to None
+    if epub_file is not None and not (getattr(epub_file, "filename", None) or "").strip():
+        try:
+            await epub_file.close()
+        except Exception:
+            pass
+        epub_file = None
+    if pdf_file is not None and not (getattr(pdf_file, "filename", None) or "").strip():
+        try:
+            await pdf_file.close()
+        except Exception:
+            pass
+        pdf_file = None
+
+    if epub_file is None and pdf_file is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="At least one of 'epub_file' or 'pdf_file' must be uploaded.",
+        )
+
+    if is_multi_volume and epub_file is None:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Combined Multi-Volume mode requires an EPUB file ('epub_file').",
+        )
+
+    if not is_multi_volume:
+        if volume_number is None or int(volume_number) < 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="'volume_number' (>= 1) is required when 'is_multi_volume' is false.",
+            )
+        volume_number = int(volume_number)
+    else:
+        volume_number = None
+
+    if epub_file is not None:
+        ep_name = (epub_file.filename or "").lower()
+        if not (ep_name.endswith(".epub") or ep_name.endswith(".zip")):
+            try:
+                await epub_file.close()
+            except Exception:
+                pass
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="EPUB upload must have a .epub or .zip extension.",
+            )
+
+    if pdf_file is not None:
+        pdf_name = (pdf_file.filename or "").lower()
+        if not pdf_name.endswith(".pdf"):
+            try:
+                await pdf_file.close()
+            except Exception:
+                pass
+            raise HTTPException(
+                status_code=status.HTTP_400_BAD_REQUEST,
+                detail="PDF upload must have a .pdf extension.",
+            )
+
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database session is unavailable.",
+        )
+
+    # Stream files in 1 MB chunks to /tmp/ (never load full files into RAM)
+    epub_tmp_path: Optional[str] = None
+    epub_size: Optional[int] = None
+    epub_sha: Optional[str] = None
+    epub_orig_name: Optional[str] = None
+
+    pdf_tmp_path: Optional[str] = None
+    pdf_size: Optional[int] = None
+    pdf_sha: Optional[str] = None
+    pdf_orig_name: Optional[str] = None
+
+    try:
+        if epub_file is not None:
+            epub_tmp_path, epub_size, epub_sha, epub_orig_name = await stream_upload_to_tmp(
+                epub_file,
+                suffix=".epub",
+                expected_magic=b"PK",
+                file_label="EPUB",
+            )
+        if pdf_file is not None:
+            pdf_tmp_path, pdf_size, pdf_sha, pdf_orig_name = await stream_upload_to_tmp(
+                pdf_file,
+                suffix=".pdf",
+                expected_magic=b"%PDF-",
+                file_label="PDF",
+            )
+
+        # Resolve or create canonical Book record quickly in DB
+        clean_book_id = (book_id or "").strip() or None
+        if clean_book_id is not None:
+            if not re.fullmatch(r"[A-Za-z0-9._-]{1,128}", clean_book_id) or ".." in clean_book_id:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Invalid 'book_id': only letters, digits, hyphens, underscores, and dots (no '..') are permitted.",
+                )
+        clean_title_ar = (title_arabic or "").strip()
+        clean_title_en = (title_english or "").strip()
+        clean_author_ar = (author_arabic or "").strip()
+        clean_author_en = (author_english or "").strip()
+
+        book = None
+        if clean_book_id:
+            book = db.query(Book).filter(Book.id == clean_book_id).first()
+            if not book:
+                book = db.query(Book).filter(Book.slug == clean_book_id).first()
+        if not book and clean_title_en:
+            book = db.query(Book).filter(Book.slug == slugify(clean_title_en)).first()
+
+        if not book:
+            if not clean_title_ar or not clean_title_en or not clean_author_ar or not clean_author_en:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=(
+                        "Creating a new book requires 'title_arabic', 'title_english', "
+                        "'author_arabic', and 'author_english' (or provide an existing 'book_id')."
+                    ),
+                )
+            resolved_slug = slugify(clean_title_en)
+            assigned_id = clean_book_id or resolved_slug
+            # Avoid slug/id collision if another book already owns resolved_slug
+            if db.query(Book).filter(Book.id == assigned_id).first():
+                assigned_id = f"{assigned_id}-{_uuid.uuid4().hex[:6]}"
+            if db.query(Book).filter(Book.slug == resolved_slug).first():
+                resolved_slug = f"{resolved_slug}-{_uuid.uuid4().hex[:6]}"
+
+            book = Book(
+                id=assigned_id,
+                slug=resolved_slug,
+                title_arabic=clean_title_ar,
+                title_english=clean_title_en,
+                author_arabic=clean_author_ar,
+                author_english=clean_author_en,
+                author_death_year_hijri=author_death_year_hijri,
+                edition=edition,
+                publisher=publisher,
+                total_volumes=max(1, int(volume_number or 1)),
+                is_verified=False,
+            )
+            db.add(book)
+            db.flush()
+        else:
+            if volume_number and volume_number > int(getattr(book, "total_volumes", 1) or 1):
+                book.total_volumes = volume_number
+            if edition and not book.edition:
+                book.edition = edition
+            if publisher and not book.publisher:
+                book.publisher = publisher
+            db.flush()
+
+        # Insert queued IndexJob record and commit BEFORE scheduling background task
+        job_id = str(_uuid.uuid4())
+        job = IndexJob(
+            id=job_id,
+            book_id=book.id,
+            volume_id=None,
+            initiated_by_user_id=getattr(current_admin, "id", None),
+            status="queued",
+            retry_count=0,
+            max_retries=3,
+            total_pages_detected=0,
+            pages_processed=0,
+            ocr_pages_processed=0,
+            pages_needing_manual_review=0,
+            statements_extracted=0,
+            overall_quality_score=100,
+            processing_log=build_progress_payload(
+                job_type="unified_admin_upload",
+                is_multi_volume=is_multi_volume,
+                volumes_detected=0,
+                detected_volumes=[],
+                current_volume=1 if is_multi_volume else volume_number,
+                chapters_processed=0,
+                total_chapters=0,
+                pages_indexed=0,
+                entries_indexed=0,
+                has_epub=epub_tmp_path is not None,
+                has_pdf=pdf_tmp_path is not None,
+                message="Queued for streaming background processing.",
+            ),
+        )
+        db.add(job)
+        db.commit()
+
+        # Schedule synchronous `def` worker in Starlette threadpool (never blocks async event loop)
+        background_tasks.add_task(
+            process_admin_upload_job,
+            job_id=job_id,
+            book_id=book.id,
+            is_multi_volume=is_multi_volume,
+            volume_number=volume_number,
+            epub_tmp_path=epub_tmp_path,
+            epub_original_filename=epub_orig_name,
+            epub_sha256=epub_sha,
+            epub_size_bytes=epub_size,
+            pdf_tmp_path=pdf_tmp_path,
+            pdf_original_filename=pdf_orig_name,
+            pdf_sha256=pdf_sha,
+            pdf_size_bytes=pdf_size,
+        )
+
+        return AdminUploadAcceptedResponse(
+            job_id=job_id,
+            book_id=book.id,
+            status="queued",
+            is_multi_volume=is_multi_volume,
+            volume_number=volume_number,
+            has_epub=epub_tmp_path is not None,
+            has_pdf=pdf_tmp_path is not None,
+            message=(
+                "Combined multi-volume EPUB queued for streaming background indexing."
+                if is_multi_volume
+                else "Upload accepted and queued for background processing."
+            ),
+        )
+    except HTTPException:
+        _safe_unlink(epub_tmp_path)
+        _safe_unlink(pdf_tmp_path)
+        raise
+    except Exception as exc:
+        _safe_unlink(epub_tmp_path)
+        _safe_unlink(pdf_tmp_path)
+        try:
+            db.rollback()
+        except Exception:
+            pass
+        logger.exception("Failed to stage admin upload: %s", exc)
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"Failed to queue upload job: {type(exc).__name__}: {str(exc)[:240]}",
+        )
+
+
+@admin_router.get(
+    "/jobs/{job_id}",
+    response_model=AdminJobStatusResponse,
+    status_code=status.HTTP_200_OK,
+    summary="Poll Live Admin Upload / Indexing Job Progress",
+    description=(
+        "Returns real-time status ('queued', 'processing', 'completed', 'failed'), "
+        "detected volumes count, processed/total chapters, pages indexed, and any error message."
+    ),
+)
+def get_admin_job_status(
+    job_id: str,
+    current_admin: UserProfileResponse = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database session is unavailable.",
+        )
+    job = db.query(IndexJob).filter(IndexJob.id == job_id).first()
+    if not job:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Admin indexing job '{job_id}' not found.",
+        )
+    return AdminJobStatusResponse(**serialize_job_status(job))
+
+
+@admin_router.get(
+    "/jobs",
+    response_model=List[AdminJobStatusResponse],
+    status_code=status.HTTP_200_OK,
+    summary="List Recent Admin Upload & Indexing Jobs",
+    description="Returns the most recent background upload/indexing jobs for the Admin Portal.",
+)
+def list_admin_jobs(
+    limit: int = 20,
+    current_admin: UserProfileResponse = Depends(require_admin),
+    db: Session = Depends(get_db),
+):
+    if db is None:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="Database session is unavailable.",
+        )
+    safe_limit = max(1, min(int(limit or 20), 100))
+    jobs = db.query(IndexJob).order_by(IndexJob.created_at.desc()).limit(safe_limit).all()
+    return [AdminJobStatusResponse(**serialize_job_status(j)) for j in jobs]
+
+

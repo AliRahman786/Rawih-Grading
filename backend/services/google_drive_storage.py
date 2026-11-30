@@ -1,12 +1,17 @@
+from __future__ import annotations
+
 import json
 import logging
 import os
 import threading
 import time
 import uuid
-from typing import Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
-import httpx
+try:
+    import httpx
+except ImportError:
+    httpx = None  # type: ignore
 
 logger = logging.getLogger("rawihgrading.google_drive")
 
@@ -73,9 +78,11 @@ class GoogleDriveAdapter:
         return bool(client_id and client_secret and refresh_token)
 
     @classmethod
-    def _create_client(cls, timeout: float = 60.0) -> httpx.Client:
+    def _create_client(cls, timeout: float = 60.0) -> Any:
         if cls._http_client_factory is not None:
             return cls._http_client_factory()
+        if httpx is None:
+            raise RuntimeError("httpx is required for Google Drive storage operations.")
         return httpx.Client(timeout=timeout)
 
     @classmethod
@@ -383,6 +390,135 @@ class GoogleDriveAdapter:
             if not file_id:
                 raise RuntimeError(f"Google Drive upload response did not contain 'id' for '{object_path}'.")
             return file_id
+
+    @classmethod
+    def _upload_resumable_file(
+        cls,
+        client: httpx.Client,
+        headers: Dict[str, str],
+        existing_file_id: Optional[str],
+        metadata_json: Dict[str, object],
+        file_path: str,
+        total_size: int,
+        content_type: str,
+    ) -> str:
+        init_headers = {
+            **headers,
+            "Content-Type": "application/json; charset=UTF-8",
+            "X-Upload-Content-Type": content_type,
+            "X-Upload-Content-Length": str(total_size),
+        }
+        if existing_file_id:
+            init_resp = client.patch(
+                f"{DRIVE_UPLOAD_URL}/{existing_file_id}",
+                headers=init_headers,
+                params={"uploadType": "resumable", "fields": "id", "supportsAllDrives": "true"},
+                json=metadata_json,
+            )
+        else:
+            init_resp = client.post(
+                DRIVE_UPLOAD_URL,
+                headers=init_headers,
+                params={"uploadType": "resumable", "fields": "id", "supportsAllDrives": "true"},
+                json=metadata_json,
+            )
+
+        if init_resp.status_code >= 400:
+            raise RuntimeError(
+                f"Failed to initiate Google Drive resumable file upload (HTTP {init_resp.status_code}): {init_resp.text}"
+            )
+        upload_uri = init_resp.headers.get("Location") or init_resp.headers.get("location")
+        if not upload_uri:
+            raise RuntimeError("Google Drive resumable upload did not return a 'Location' session URI.")
+
+        offset = 0
+        final_resp = None
+        with open(file_path, "rb") as fh:
+            while offset < total_size:
+                chunk = fh.read(RESUMABLE_CHUNK_BYTES)
+                if not chunk:
+                    break
+                end = offset + len(chunk)
+                chunk_headers = {
+                    "Content-Length": str(len(chunk)),
+                    "Content-Type": content_type,
+                    "Content-Range": f"bytes {offset}-{end - 1}/{total_size}",
+                }
+                final_resp = client.put(upload_uri, headers=chunk_headers, content=chunk)
+                if final_resp.status_code in (200, 201):
+                    file_id = final_resp.json().get("id")
+                    if not file_id:
+                        raise RuntimeError("Google Drive resumable file upload completed without returning a file ID.")
+                    return file_id
+                if final_resp.status_code != 308:
+                    raise RuntimeError(
+                        f"Google Drive file chunk upload failed (HTTP {final_resp.status_code}): {final_resp.text}"
+                    )
+                offset = end
+
+        raise RuntimeError(
+            f"Google Drive resumable file upload did not finalize cleanly (last status: {getattr(final_resp, 'status_code', None)})."
+        )
+
+    @classmethod
+    def upload_file_path(
+        cls,
+        object_path: str,
+        file_path: str,
+        content_type: str = "application/epub+zip",
+        metadata: Optional[Dict[str, str]] = None,
+    ) -> str:
+        """
+        Streams a file directly from disk to Google Drive in bounded 2 MB chunks without
+        loading the full file into memory.
+        """
+        if not file_path or not os.path.isfile(file_path):
+            raise FileNotFoundError(f"Source file for Google Drive upload not found: '{file_path}'")
+        total_size = os.path.getsize(file_path)
+        if total_size <= 0:
+            raise ValueError("Cannot upload empty file to Google Drive.")
+
+        if total_size <= RESUMABLE_THRESHOLD_BYTES:
+            with open(file_path, "rb") as fh:
+                return cls.upload_bytes(
+                    object_path=object_path,
+                    data=fh.read(),
+                    content_type=content_type,
+                    metadata=metadata,
+                )
+
+        segments = [seg.strip() for seg in object_path.replace("\\", "/").split("/") if seg.strip()]
+        if not segments:
+            raise ValueError(f"Invalid Google Drive object_path: '{object_path}'")
+
+        folder_parts = segments[:-1]
+        filename = segments[-1]
+        headers = cls._auth_headers()
+
+        with cls._create_client(timeout=120.0) as client:
+            parent_id = cls.get_root_folder_id()
+            for part in folder_parts:
+                parent_id = cls._ensure_folder(client, headers, parent_id, part)
+
+            existing_file_id = cls._find_child_id(client, headers, parent_id, filename, is_folder=False)
+            meta_payload: Dict[str, object] = {
+                "name": filename,
+                "mimeType": content_type,
+            }
+            if metadata:
+                meta_payload["appProperties"] = {str(k): str(v)[:120] for k, v in metadata.items() if v is not None}
+            if not existing_file_id and parent_id and parent_id != "root":
+                meta_payload["parents"] = [parent_id]
+
+            return cls._upload_resumable_file(
+                client=client,
+                headers=headers,
+                existing_file_id=existing_file_id,
+                metadata_json=meta_payload,
+                file_path=file_path,
+                total_size=total_size,
+                content_type=content_type,
+            )
 
     @classmethod
     def download_bytes(cls, file_id: str) -> bytes:

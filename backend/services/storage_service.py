@@ -1230,3 +1230,262 @@ class StorageService:
                 "bucket_name": bucket_name,
                 "error": str(exc),
             }
+
+    @staticmethod
+    def _stream_file_stats(file_path: str, chunk_size: int = 1024 * 1024) -> Tuple[int, str]:
+        """Computes (file_size_bytes, sha256_hex) incrementally without loading file into RAM."""
+        hasher = hashlib.sha256()
+        total = 0
+        with open(file_path, "rb") as fh:
+            while True:
+                chunk = fh.read(chunk_size)
+                if not chunk:
+                    break
+                hasher.update(chunk)
+                total += len(chunk)
+        return total, hasher.hexdigest()
+
+    @classmethod
+    def _stream_copy_to_local(cls, src_path: str, dst_path: Path, chunk_size: int = 1024 * 1024) -> None:
+        root_resolved = cls._local_root_dir.resolve()
+        dst_resolved = dst_path.resolve()
+        if root_resolved not in dst_resolved.parents:
+            raise ValueError("Refusing local storage write outside configured storage root.")
+        dst_resolved.parent.mkdir(parents=True, exist_ok=True)
+        with open(src_path, "rb") as src, open(dst_resolved, "wb") as dst:
+            while True:
+                chunk = src.read(chunk_size)
+                if not chunk:
+                    break
+                dst.write(chunk)
+
+    @classmethod
+    def upload_epub_from_path(
+        cls,
+        book_id: str,
+        volume_number: int,
+        file_path: str,
+        original_filename: Optional[str] = "volume.epub",
+        processing_status: str = "INDEXED",
+        sha256_hex: Optional[str] = None,
+        size_bytes: Optional[int] = None,
+        db: Optional[Any] = None,
+        volume: Optional[Any] = None,
+        require_gcs: Optional[bool] = None,
+    ) -> StoredEpubObjectMetadata:
+        """
+        Streams an EPUB directly from disk (/tmp) to Google Drive, GCS, or local storage
+        without loading the full file into memory.
+        """
+        if not file_path or not os.path.isfile(file_path):
+            raise ValueError("EPUB temporary file does not exist on disk.")
+
+        if sha256_hex is None or size_bytes is None:
+            computed_size, computed_sha = cls._stream_file_stats(file_path)
+            size_bytes = computed_size
+            sha256_hex = computed_sha
+        if size_bytes <= 0:
+            raise ValueError("Cannot upload empty EPUB file.")
+
+        enforce_cloud = require_gcs if require_gcs is not None else cls._is_production_mode()
+        sanitized_name = sanitize_epub_filename(original_filename)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        epub_prefix = cls._get_epub_prefix()
+        object_path = f"{epub_prefix}/{book_id}/vol_{volume_number}/{sanitized_name}"
+
+        drive_ready = GoogleDriveAdapter.is_configured()
+        gcs_ready, bucket, bucket_name = (False, None, "")
+        if not drive_ready:
+            gcs_ready, bucket, bucket_name = cls._is_gcs_available()
+
+        if enforce_cloud and not drive_ready and (not gcs_ready or bucket is None or not bucket_name):
+            raise RuntimeError(
+                "BLOCKED: Neither Google Drive OAuth2 credentials nor Google Cloud Storage credentials "
+                "are configured for production EPUB upload."
+            )
+
+        drive_file_id: Optional[str] = None
+        if drive_ready:
+            drive_file_id = GoogleDriveAdapter.upload_file_path(
+                object_path=object_path,
+                file_path=file_path,
+                content_type="application/epub+zip",
+                metadata={
+                    "book_id": str(book_id),
+                    "volume_number": str(volume_number),
+                    "sha256": sha256_hex,
+                    "storage_role": "epub_search_engine",
+                },
+            )
+            storage_uri = f"gdrive://{drive_file_id}/{object_path}"
+            backend_type = "google_drive"
+            resolved_bucket = GoogleDriveAdapter.get_root_folder_id() or "google_drive"
+        elif gcs_ready and bucket is not None:
+            blob = bucket.blob(object_path)
+            blob.metadata = {
+                "book_id": str(book_id),
+                "volume_number": str(volume_number),
+                "original_filename": sanitized_name,
+                "sha256": sha256_hex,
+                "uploaded_at": now_iso,
+                "processing_status": processing_status,
+                "storage_role": "epub_search_engine",
+            }
+            if hasattr(blob, "upload_from_filename"):
+                blob.upload_from_filename(file_path, content_type="application/epub+zip")
+            else:
+                with open(file_path, "rb") as fh:
+                    blob.upload_from_string(fh.read(), content_type="application/epub+zip")
+            storage_uri = f"gs://{bucket_name}/{object_path}"
+            backend_type = "google_cloud_storage"
+            resolved_bucket = bucket_name
+        else:
+            target_file = cls._local_root_dir / object_path
+            cls._stream_copy_to_local(file_path, target_file)
+            storage_uri = f"local://{target_file.as_posix()}"
+            backend_type = "local_development_filesystem"
+            resolved_bucket = None
+
+        meta = StoredEpubObjectMetadata(
+            book_id=book_id,
+            volume_number=volume_number,
+            original_filename=original_filename or "volume.epub",
+            sanitized_filename=sanitized_name,
+            storage_object_path=object_path,
+            storage_uri=storage_uri,
+            storage_backend=backend_type,
+            file_size_bytes=size_bytes,
+            sha256_checksum=sha256_hex,
+            uploaded_at=now_iso,
+            processing_status=processing_status,
+            gcs_bucket_name=resolved_bucket,
+            content_type="application/epub+zip",
+            drive_file_id=drive_file_id,
+        )
+
+        if volume is not None:
+            cls.persist_epub_metadata_to_volume(volume, meta)
+            if db is not None and hasattr(db, "flush"):
+                db.flush()
+
+        if not cls._is_production_mode():
+            cls._epub_metadata_registry[f"epub:{book_id}:vol_{volume_number}"] = meta
+            cls._epub_metadata_registry[storage_uri] = meta
+
+        return meta
+
+    @classmethod
+    def upload_pdf_from_path(
+        cls,
+        book_id: str,
+        volume_number: int,
+        file_path: str,
+        original_filename: Optional[str] = "volume.pdf",
+        processing_status: str = "READY",
+        sha256_hex: Optional[str] = None,
+        size_bytes: Optional[int] = None,
+        db: Optional[Any] = None,
+        volume: Optional[Any] = None,
+        require_gcs: Optional[bool] = None,
+    ) -> StoredPdfObjectMetadata:
+        """
+        Streams a Customer Library PDF directly from disk (/tmp) to Google Drive, GCS,
+        or local storage without loading the full file into memory.
+        """
+        if not file_path or not os.path.isfile(file_path):
+            raise ValueError("PDF temporary file does not exist on disk.")
+
+        if sha256_hex is None or size_bytes is None:
+            computed_size, computed_sha = cls._stream_file_stats(file_path)
+            size_bytes = computed_size
+            sha256_hex = computed_sha
+        if size_bytes <= 0:
+            raise ValueError("Cannot upload empty PDF file.")
+
+        enforce_cloud = require_gcs if require_gcs is not None else cls._is_production_mode()
+        sanitized_name = sanitize_pdf_filename(original_filename)
+        now_iso = datetime.now(timezone.utc).isoformat()
+        pdf_prefix = cls._get_pdf_prefix()
+        object_path = f"{pdf_prefix}/{book_id}/vol_{volume_number}/{sanitized_name}"
+
+        drive_ready = GoogleDriveAdapter.is_configured()
+        gcs_ready, bucket, bucket_name = (False, None, "")
+        if not drive_ready:
+            gcs_ready, bucket, bucket_name = cls._is_gcs_available()
+
+        if enforce_cloud and not drive_ready and (not gcs_ready or bucket is None or not bucket_name):
+            raise RuntimeError(
+                "BLOCKED: Neither Google Drive OAuth2 credentials nor Google Cloud Storage credentials "
+                "are configured for production PDF upload."
+            )
+
+        drive_file_id: Optional[str] = None
+        if drive_ready:
+            drive_file_id = GoogleDriveAdapter.upload_file_path(
+                object_path=object_path,
+                file_path=file_path,
+                content_type="application/pdf",
+                metadata={
+                    "book_id": str(book_id),
+                    "volume_number": str(volume_number),
+                    "sha256": sha256_hex,
+                    "storage_role": "customer_digital_library",
+                },
+            )
+            storage_uri = f"gdrive://{drive_file_id}/{object_path}"
+            backend_type = "google_drive"
+            resolved_bucket = GoogleDriveAdapter.get_root_folder_id() or "google_drive"
+        elif gcs_ready and bucket is not None:
+            blob = bucket.blob(object_path)
+            blob.metadata = {
+                "book_id": str(book_id),
+                "volume_number": str(volume_number),
+                "original_filename": sanitized_name,
+                "sha256": sha256_hex,
+                "uploaded_at": now_iso,
+                "processing_status": processing_status,
+                "storage_role": "customer_digital_library",
+            }
+            if hasattr(blob, "upload_from_filename"):
+                blob.upload_from_filename(file_path, content_type="application/pdf")
+            else:
+                with open(file_path, "rb") as fh:
+                    blob.upload_from_string(fh.read(), content_type="application/pdf")
+            storage_uri = f"gs://{bucket_name}/{object_path}"
+            backend_type = "google_cloud_storage"
+            resolved_bucket = bucket_name
+        else:
+            target_file = cls._local_root_dir / object_path
+            cls._stream_copy_to_local(file_path, target_file)
+            storage_uri = f"local://{target_file.as_posix()}"
+            backend_type = "local_development_filesystem"
+            resolved_bucket = None
+
+        meta = StoredPdfObjectMetadata(
+            book_id=book_id,
+            volume_number=volume_number,
+            original_filename=original_filename or "volume.pdf",
+            sanitized_filename=sanitized_name,
+            storage_object_path=object_path,
+            storage_uri=storage_uri,
+            storage_backend=backend_type,
+            file_size_bytes=size_bytes,
+            sha256_checksum=sha256_hex,
+            uploaded_at=now_iso,
+            processing_status=processing_status,
+            gcs_bucket_name=resolved_bucket,
+            content_type="application/pdf",
+            drive_file_id=drive_file_id,
+        )
+
+        if volume is not None:
+            cls.persist_metadata_to_volume(volume, meta)
+            if db is not None and hasattr(db, "flush"):
+                db.flush()
+
+        if not cls._is_production_mode():
+            cls._metadata_registry[f"pdf:{book_id}:vol_{volume_number}"] = meta
+            cls._metadata_registry[f"{book_id}:vol_{volume_number}"] = meta
+            cls._metadata_registry[storage_uri] = meta
+
+        return meta
