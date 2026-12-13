@@ -1,0 +1,128 @@
+name: Build Offline SQLite FTS5 Index
+
+on:
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: "Release tag / index version (e.g., index-v1)"
+        type: string
+        required: true
+        default: "index-v1"
+      dry_run:
+        description: "Build and verify without publishing a GitHub Release"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  build-fts5-index:
+    name: Build & Verify Offline SQLite FTS5 Index
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: "pip"
+          cache-dependency-path: "etl/requirements.txt"
+
+      - name: Install Minimal ETL Dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r etl/requirements.txt
+
+      - name: Run Deterministic Self-Test (Parser + Arabic Utils + SQLite FTS5)
+        run: |
+          python -m etl.verify_fts5_db --self-test
+
+      - name: Build & Audit Offline SQLite FTS5 Index
+        id: build_index
+        env:
+          GDRIVE_SERVICE_ACCOUNT_JSON: ${{ secrets.GDRIVE_SERVICE_ACCOUNT_JSON }}
+          GDRIVE_SEARCH_DATA_FOLDER_ID: ${{ secrets.GDRIVE_SEARCH_DATA_FOLDER_ID }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          mkdir -p etl/input_epubs dist
+
+          HAS_GDRIVE=false
+          if [ -n "${GDRIVE_SERVICE_ACCOUNT_JSON:-}" ] && [ -n "${GDRIVE_SEARCH_DATA_FOLDER_ID:-}" ]; then
+            HAS_GDRIVE=true
+          fi
+
+          LOCAL_EPUB_COUNT=$(find etl/input_epubs -type f -iname "*.epub" | wc -l | tr -d ' ')
+          echo "Google Drive configured: ${HAS_GDRIVE} | Local EPUBs found: ${LOCAL_EPUB_COUNT}"
+
+          if [ "${HAS_GDRIVE}" = "false" ] && [ "${LOCAL_EPUB_COUNT}" -eq 0 ]; then
+            if [ "${DRY_RUN}" = "true" ]; then
+              echo "Notice: No GDRIVE secrets configured and no local .epub files in etl/input_epubs/."
+              echo "Self-test passed 100%; skipping real index build in dry_run mode."
+              echo "index_built=false" >> "$GITHUB_OUTPUT"
+              exit 0
+            else
+              echo "ERROR: Cannot publish release (dry_run=false) without EPUB sources." >&2
+              echo "Configure GDRIVE_SERVICE_ACCOUNT_JSON & GDRIVE_SEARCH_DATA_FOLDER_ID secrets or commit .epub files under etl/input_epubs/." >&2
+              exit 1
+            fi
+          fi
+
+          BUILD_ARGS=(
+            --input-dir etl/input_epubs
+            --output-dir dist
+            --version "${RELEASE_TAG}"
+          )
+
+          if [ "${HAS_GDRIVE}" = "true" ]; then
+            BUILD_ARGS+=(--gdrive-folder-id "${GDRIVE_SEARCH_DATA_FOLDER_ID}")
+          fi
+
+          if [ -f etl/books_manifest.fts5.json ]; then
+            BUILD_ARGS+=(--manifest etl/books_manifest.fts5.json)
+          elif [ -f etl/books_manifest.json ]; then
+            BUILD_ARGS+=(--manifest etl/books_manifest.json)
+          fi
+
+          python -m etl.build_fts5_db "${BUILD_ARGS[@]}"
+          python -m etl.verify_fts5_db --db dist/rawih_index.sqlite --manifest dist/manifest.json
+          echo "index_built=true" >> "$GITHUB_OUTPUT"
+
+      - name: Upload Index Manifest Artifact
+        if: steps.build_index.outputs.index_built == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: rawih-fts5-manifest-${{ inputs.release_tag }}
+          path: dist/manifest.json
+          if-no-files-found: error
+          retention-days: 30
+
+      - name: Publish SQLite FTS5 Index to GitHub Releases
+        if: inputs.dry_run == false && steps.build_index.outputs.index_built == 'true'
+        uses: softprops/action-gh-release@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        with:
+          tag_name: ${{ inputs.release_tag }}
+          name: "RawihGrading Offline FTS5 Index (${{ inputs.release_tag }})"
+          draft: false
+          prerelease: false
+          fail_on_unmatched_files: true
+          overwrite_files: true
+          body: |
+            ## RawihGrading Offline SQLite FTS5 Index (`${{ inputs.release_tag }}`)
+
+            Deterministic, read-only SQLite FTS5 narrator index for Android (`androidx.sqlite:sqlite-bundled`, `OPEN_READONLY`).
+
+            ### Release Assets
+            - **`rawih_index.sqlite.gz`**: Gzip level-9 compressed SQLite FTS5 database (`journal_mode=DELETE`, `page_size=4096`).
+            - **`manifest.json`**: Index version metadata, per-book inventory, and SHA-256 verification checksums.
+          files: |
+            dist/rawih_index.sqlite.gz
+            dist/manifest.json

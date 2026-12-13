@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "description": "Canonical filename-to-metadata manifest for RawihGrading offline SQLite FTS5 indexing. Copy to books_manifest.fts5.json (or pass via --manifest) and match exact EPUB filenames.",
+  "books": {
+    "mizan_al_itidal.epub": {
+      "slug": "mizan_al_itidal",
+      "title": "ميزان الاعتدال في نقد الرجال",
+      "author": "شمس الدين أبو عبد الله محمد بن أحمد الذهبي",
+      "edition": "دار المعرفة للطباعة والنشر - بيروت (تحقيق علي محمد البجاوي)"
+    },
+    "al_jarh_wa_al_tadil.epub": {
+      "slug": "al_jarh_wa_al_tadil",
+      "title": "الجرح والتعديل",
+      "author": "أبو محمد عبد الرحمن بن أبي حاتم الرازي",
+      "edition": "طبعة مجلس دائرة المعارف العثمانية - حيدر آباد الدكن / دار إحياء التراث العربي - بيروت"
+    },
+    "tahdhib_al_kamal.epub": {
+      "slug": "tahdhib_al_kamal",
+      "title": "تهذيب الكمال في أسماء الرجال",
+      "author": "جمال الدين أبو الحجاج يوسف بن عبد الرحمن المزي",
+      "edition": "مؤسسة الرسالة - بيروت (تحقيق د. بشار عواد معروف)"
+    },
+    "al_tarikh_al_kabir.epub": {
+      "slug": "al_tarikh_al_kabir",
+      "title": "التاريخ الكبير",
+      "author": "أبو عبد الله محمد بن إسماعيل البخاري",
+      "edition": "دائرة المعارف العثمانية - حيدر آباد الدكن (تحت مراقبة محمد عبد المعيد خان)"
+    }
+  }
+}
