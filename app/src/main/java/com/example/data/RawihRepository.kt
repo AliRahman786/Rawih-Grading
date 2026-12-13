@@ -3,6 +3,10 @@ package com.example.data
 import android.content.Context
 import androidx.annotation.VisibleForTesting
 import com.example.data.api.*
+import com.example.data.local.DownloadState
+import com.example.data.local.OfflineFts5SearchEngine
+import com.example.data.local.OfflineIndexManager
+import com.example.data.local.OfflineIndexStatus
 import com.example.data.local.RawihDatabase
 import com.example.data.local.SearchCacheDao
 import com.example.data.local.SearchCacheEntity
@@ -33,6 +37,12 @@ object RawihRepository {
 
   @Volatile
   private var searchCacheDao: SearchCacheDao? = null
+
+  @Volatile
+  private var offlineIndexManager: OfflineIndexManager? = null
+
+  @Volatile
+  private var offlineSearchEngine: OfflineFts5SearchEngine? = null
 
   private val searchResponseAdapter by lazy {
     ApiClient.moshi.adapter(ApiDeterministicSearchResponse::class.java)
@@ -129,12 +139,48 @@ object RawihRepository {
   private val _isSearchLoading = MutableStateFlow(false)
   val isSearchLoading: StateFlow<Boolean> = _isSearchLoading.asStateFlow()
 
+  // Standalone Offline SQLite FTS5 Index State
+  private val _offlineIndexStatus = MutableStateFlow(OfflineIndexStatus())
+  val offlineIndexStatus: StateFlow<OfflineIndexStatus> = _offlineIndexStatus.asStateFlow()
+
+  private val _offlineDownloadState = MutableStateFlow<DownloadState>(DownloadState.Idle)
+  val offlineDownloadState: StateFlow<DownloadState> = _offlineDownloadState.asStateFlow()
+
   fun initialize(context: Context) {
-    ApiClient.initialize(context)
+    val appCtx = context.applicationContext
+    ApiClient.initialize(appCtx)
     _apiBaseUrl.value = ApiClient.getBaseUrl()
     searchCacheDao = runCatching {
-      RawihDatabase.getInstance(context).searchCacheDao()
+      RawihDatabase.getInstance(appCtx).searchCacheDao()
     }.getOrNull()
+
+    val manager = OfflineIndexManager(appCtx)
+    offlineIndexManager = manager
+    offlineSearchEngine = OfflineFts5SearchEngine { manager.getDatabaseFile() }
+    _offlineIndexStatus.value = manager.getInstalledStatus()
+  }
+
+  fun isOfflineIndexReady(): Boolean =
+    offlineIndexManager?.isIndexInstalled() == true && offlineSearchEngine?.isAvailable() == true
+
+  suspend fun downloadOrUpdateOfflineIndex(forceRedownload: Boolean = false) {
+    val manager = offlineIndexManager
+    if (manager == null) {
+      _offlineDownloadState.value = DownloadState.Error("Offline manager is not initialized.")
+      return
+    }
+    manager.downloadAndInstallIndex(
+      forceRedownload = forceRedownload,
+      onBeforeReplaceDb = { offlineSearchEngine?.close() }
+    ).collect { state ->
+      _offlineDownloadState.value = state
+      if (state is DownloadState.Completed || state is DownloadState.UpToDate) {
+        _offlineIndexStatus.value = manager.getInstalledStatus()
+        _networkError.value = null
+        fetchIndexedBooksFromApi()
+        fetchBooksFromApi()
+      }
+    }
   }
 
   init {
@@ -500,16 +546,41 @@ object RawihRepository {
 
   /**
    * Silent non-blocking Render + Neon wake-up call fired on MainActivity startup.
+   * Skipped automatically when the local offline SQLite FTS5 index is already installed.
    */
   suspend fun warmUpServer() = withContext(Dispatchers.IO) {
+    if (isOfflineIndexReady()) return@withContext
     runCatching { ApiClient.service.pingRootHealth() }
   }
 
   /**
-   * Dynamically fetches actually indexed books and volume counts from Neon PostgreSQL.
-   * Never returns hardcoded or placeholder books.
+   * Loads indexed books directly from local `rawih_index.sqlite` (zero network calls)
+   * when installed, falling back to FastAPI `/api/v1/books/indexed` otherwise.
    */
   suspend fun fetchIndexedBooksFromApi(): Result<List<IndexedBookInfo>> = withContext(Dispatchers.IO) {
+    val engine = offlineSearchEngine
+    val manager = offlineIndexManager
+    if (engine != null && isOfflineIndexReady()) {
+      val localResult = runCatching {
+        val books = engine.getInstalledIndexedBooks()
+        val meta = runCatching { engine.readDbMeta() }.getOrDefault(emptyMap())
+        val baseStatus = manager?.getInstalledStatus() ?: OfflineIndexStatus(isInstalled = true)
+        _offlineIndexStatus.value = baseStatus.copy(
+          isInstalled = true,
+          installedVersion = meta["version"]?.takeIf { it.isNotBlank() } ?: baseStatus.installedVersion,
+          bookCount = books.size.coerceAtLeast(baseStatus.bookCount),
+          totalEntries = books.sumOf { it.totalEntries }.coerceAtLeast(baseStatus.totalEntries)
+        )
+        books
+      }
+      if (localResult.isSuccess) {
+        val mapped = localResult.getOrDefault(emptyList())
+        _indexedBooks.value = mapped
+        _networkError.value = null
+        return@withContext Result.success(mapped)
+      }
+    }
+
     try {
       val response = ApiClient.service.getIndexedBooks()
       if (response.isSuccessful) {
@@ -532,8 +603,10 @@ object RawihRepository {
   }
 
   /**
-   * Executes deterministic SQL narrator citation search against GET /api/v1/search
-   * with Room SQLite offline caching and 3-second Render cold-start watchdog banner.
+   * Executes deterministic narrator citation search:
+   * 1. If `rawih_index.sqlite` is installed locally, queries `OfflineFts5SearchEngine` directly
+   *    on `Dispatchers.IO` with zero Render/FastAPI network calls.
+   * 2. Otherwise falls back to Room cache + live FastAPI `/api/v1/search`.
    */
   suspend fun searchDeterministicCitations(
     query: String,
@@ -541,13 +614,50 @@ object RawihRepository {
     forceRefresh: Boolean = false
   ): Result<List<CitationResult>> = withContext(Dispatchers.IO) {
     val cleanQuery = query.trim()
-    val normalizedQuery = ArabicNormalizer.normalize(cleanQuery)
+    val normalizedQuery = OfflineFts5SearchEngine.normalizeArabic(cleanQuery)
+      .ifBlank { ArabicNormalizer.normalize(cleanQuery) }
     if (normalizedQuery.isEmpty()) {
       _citationResults.value = emptyList()
       _primaryBiographies.value = emptyList()
       _scholarlyMentions.value = emptyList()
       _citationSearchSummary.value = null
       return@withContext Result.success(emptyList())
+    }
+
+    // 0. Route directly to Offline SQLite FTS5 when installed locally (zero network calls)
+    val engine = offlineSearchEngine
+    if (engine != null && isOfflineIndexReady()) {
+      _isSearchLoading.value = true
+      _isWakingServer.value = false
+      _networkError.value = null
+      return@withContext try {
+        val offlineRes = engine.searchNarrators(
+          query = cleanQuery,
+          bookTitle = bookTitleFilter?.takeIf { it.isNotBlank() },
+          limit = 100,
+          offset = 0
+        )
+        _citationResults.value = offlineRes.allCitations
+        _primaryBiographies.value = offlineRes.primaryBiographies
+        _scholarlyMentions.value = offlineRes.scholarlyMentions
+        _citationSearchSummary.value = CitationSearchSummary(
+          query = cleanQuery,
+          normalizedQuery = offlineRes.normalizedQuery.ifBlank { normalizedQuery },
+          totalCount = offlineRes.totalCount,
+          primaryCount = offlineRes.primaryBiographies.size,
+          mentionsCount = offlineRes.scholarlyMentions.size,
+          executionTimeMs = offlineRes.executionTimeMs,
+          fromOfflineCache = true,
+          bookTitleFilter = bookTitleFilter
+        )
+        Result.success(offlineRes.allCitations)
+      } catch (e: Exception) {
+        val msg = "Offline FTS5 search failed: ${e.localizedMessage ?: "Database read error"}"
+        _networkError.value = msg
+        Result.failure(e)
+      } finally {
+        _isSearchLoading.value = false
+      }
     }
 
     val cacheBookKey = bookTitleFilter?.trim().takeIf { !it.isNullOrEmpty() } ?: ALL_BOOKS_CACHE_KEY
@@ -806,6 +916,36 @@ object RawihRepository {
   }
 
   suspend fun fetchBooksFromApi(): Result<List<IslamicBook>> = withContext(Dispatchers.IO) {
+    val engine = offlineSearchEngine
+    if (engine != null && isOfflineIndexReady()) {
+      val localBooks = runCatching {
+        engine.getInstalledBooks().map { rec ->
+          IslamicBook(
+            id = rec.slug.ifBlank { rec.id.toString() },
+            titleArabic = rec.title,
+            titleEnglish = rec.title,
+            titleRomanUrdu = rec.title,
+            authorArabic = rec.author ?: "",
+            authorEnglish = rec.author ?: "",
+            deathYearHijri = 0,
+            totalVolumes = rec.totalVolumes,
+            verifiedTextPdf = false,
+            descriptionEnglish = rec.edition ?: "Offline SQLite FTS5 Index (${rec.totalEntries} entries)",
+            descriptionArabic = rec.edition ?: "فهرس محلي دون اتصال (${rec.totalEntries} ترجمة)",
+            descriptionRomanUrdu = rec.edition ?: "",
+            processingStatus = "READY"
+          )
+        }
+      }
+      if (localBooks.isSuccess) {
+        val mapped = localBooks.getOrDefault(emptyList())
+        _books.value = mapped
+        recalculateLibraryStats()
+        _networkError.value = null
+        return@withContext Result.success(mapped)
+      }
+    }
+
     _isLoading.value = true
     _networkError.value = null
     try {

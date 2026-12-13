@@ -112,7 +112,10 @@ import com.example.ui.components.ExtractedGradingChipRow
 import com.example.ui.components.GradeBadge
 import com.example.ui.components.GradingBadgePill
 import com.example.ui.components.GradingSummaryCard
+import com.example.data.local.DownloadState
+import com.example.data.local.OfflineIndexStatus
 import com.example.ui.components.NarratorProfileComponent
+import com.example.ui.components.OfflineLibraryCompactBanner
 import com.example.ui.components.OfflineTranslationPanel
 import com.example.ui.components.buildHighlightedArabicText
 import com.example.ui.components.detectVerbatimGradingBadges
@@ -202,7 +205,10 @@ fun NarratorResearchScreen(
   onExplainPassage: (Evaluation) -> Unit = {},
   onStructuredEvidence: (Narrator) -> Unit = {},
   onOpenPdfViewer: (String, Int, Int) -> Unit = { _, _, _ -> },
-  onDismissAiResult: () -> Unit = {}
+  onDismissAiResult: () -> Unit = {},
+  offlineIndexStatus: OfflineIndexStatus = OfflineIndexStatus(),
+  offlineDownloadState: DownloadState = DownloadState.Idle,
+  onDownloadOrUpdateOfflineIndex: () -> Unit = {}
 ) {
   var phoneDetailNarratorId by remember { mutableStateOf<String?>(null) }
   var selectedCitation by remember { mutableStateOf<CitationResult?>(null) }
@@ -276,6 +282,13 @@ fun NarratorResearchScreen(
             .padding(12.dp),
           verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
+          OfflineLibraryCompactBanner(
+            status = offlineIndexStatus,
+            downloadState = offlineDownloadState,
+            language = language,
+            onDownloadOrUpdate = onDownloadOrUpdateOfflineIndex
+          )
+
           NarratorSearchHeader(
             searchQuery = searchQuery,
             selectedGenerationFilter = selectedGenerationFilter,
@@ -381,6 +394,13 @@ fun NarratorResearchScreen(
         .padding(horizontal = 10.dp, vertical = 6.dp),
       verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+      OfflineLibraryCompactBanner(
+        status = offlineIndexStatus,
+        downloadState = offlineDownloadState,
+        language = language,
+        onDownloadOrUpdate = onDownloadOrUpdateOfflineIndex
+      )
+
       NarratorSearchHeader(
         searchQuery = searchQuery,
         selectedGenerationFilter = selectedGenerationFilter,

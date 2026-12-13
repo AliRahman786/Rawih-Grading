@@ -309,7 +309,10 @@ class MainActivity : ComponentActivity() {
                     onExplainPassage = { viewModel.explainScholarlyPassage(it) },
                     onStructuredEvidence = { viewModel.generateStructuredNarratorEvidence(it) },
                     onOpenPdfViewer = { bookId, vol, pg -> viewModel.openPdfPageView(bookId, vol, pg) },
-                    onDismissAiResult = { viewModel.dismissAiResult() }
+                    onDismissAiResult = { viewModel.dismissAiResult() },
+                    offlineIndexStatus = uiState.offlineIndexStatus,
+                    offlineDownloadState = uiState.offlineDownloadState,
+                    onDownloadOrUpdateOfflineIndex = { viewModel.downloadOrUpdateOfflineIndex() }
                   )
                 }
                 NavDestination.LIBRARY -> {
@@ -427,7 +430,10 @@ class MainActivity : ComponentActivity() {
                     onDisconnectGemini = { viewModel.disconnectGeminiKey() },
                     onSelectGeminiModel = { viewModel.selectGeminiModel(it) },
                     onUpdateApiBaseUrl = { viewModel.updateApiBaseUrl(it) },
-                    onRefreshBackendData = { viewModel.refreshBackendData() }
+                    onRefreshBackendData = { viewModel.refreshBackendData() },
+                    offlineIndexStatus = uiState.offlineIndexStatus,
+                    offlineDownloadState = uiState.offlineDownloadState,
+                    onDownloadOrUpdateOfflineIndex = { viewModel.downloadOrUpdateOfflineIndex() }
                   )
                 }
                 NavDestination.METHODOLOGY -> {

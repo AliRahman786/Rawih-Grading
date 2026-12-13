@@ -3,6 +3,8 @@ package com.example.viewmodel
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.RawihRepository
+import com.example.data.local.DownloadState
+import com.example.data.local.OfflineIndexStatus
 import com.example.model.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -50,7 +52,10 @@ data class MainUiState(
   val scholarlyMentions: List<CitationResult> = emptyList(),
   val citationSearchSummary: CitationSearchSummary? = null,
   val isWakingServer: Boolean = false,
-  val isSearchLoading: Boolean = false
+  val isSearchLoading: Boolean = false,
+  // Standalone Offline SQLite FTS5 Library State
+  val offlineIndexStatus: OfflineIndexStatus = OfflineIndexStatus(),
+  val offlineDownloadState: DownloadState = DownloadState.Idle
 )
 
 class MainViewModel : ViewModel() {
@@ -229,6 +234,18 @@ class MainViewModel : ViewModel() {
         _uiState.update { it.copy(isSearchLoading = loading) }
       }
     }
+
+    viewModelScope.launch {
+      RawihRepository.offlineIndexStatus.collect { status ->
+        _uiState.update { it.copy(offlineIndexStatus = status) }
+      }
+    }
+
+    viewModelScope.launch {
+      RawihRepository.offlineDownloadState.collect { dlState ->
+        _uiState.update { it.copy(offlineDownloadState = dlState) }
+      }
+    }
   }
 
   fun setTab(tab: NavDestination) {
@@ -271,6 +288,12 @@ class MainViewModel : ViewModel() {
   fun refreshIndexedBooks() {
     viewModelScope.launch {
       RawihRepository.fetchIndexedBooksFromApi()
+    }
+  }
+
+  fun downloadOrUpdateOfflineIndex(forceRedownload: Boolean = false) {
+    viewModelScope.launch {
+      RawihRepository.downloadOrUpdateOfflineIndex(forceRedownload = forceRedownload)
     }
   }
 

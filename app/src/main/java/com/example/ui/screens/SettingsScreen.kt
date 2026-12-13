@@ -22,9 +22,12 @@ import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
 import androidx.compose.ui.unit.dp
 import com.example.data.api.ApiClient
+import com.example.data.local.DownloadState
+import com.example.data.local.OfflineIndexStatus
 import com.example.model.GeminiConfig
 import com.example.model.Language
 import com.example.model.ThemeMode
+import com.example.ui.components.OfflineLibraryCard
 import com.example.ui.theme.CriticismCrimson
 import com.example.ui.theme.ElegantGold
 import com.example.ui.theme.VerifiedEmerald
@@ -44,7 +47,10 @@ fun SettingsScreen(
   onDisconnectGemini: () -> Unit = {},
   onSelectGeminiModel: (String) -> Unit = {},
   onUpdateApiBaseUrl: (String) -> Unit = {},
-  onRefreshBackendData: () -> Unit = {}
+  onRefreshBackendData: () -> Unit = {},
+  offlineIndexStatus: OfflineIndexStatus = OfflineIndexStatus(),
+  offlineDownloadState: DownloadState = DownloadState.Idle,
+  onDownloadOrUpdateOfflineIndex: () -> Unit = {}
 ) {
   var enteredApiKey by remember { mutableStateOf("") }
   var isKeyVisible by remember { mutableStateOf(false) }
@@ -58,6 +64,18 @@ fun SettingsScreen(
       .padding(16.dp),
     verticalArrangement = Arrangement.spacedBy(16.dp)
   ) {
+    // -------------------------------------------------------------
+    // Standalone Offline SQLite FTS5 Library Section
+    // -------------------------------------------------------------
+    item {
+      OfflineLibraryCard(
+        status = offlineIndexStatus,
+        downloadState = offlineDownloadState,
+        language = currentLanguage,
+        onDownloadOrUpdate = onDownloadOrUpdateOfflineIndex
+      )
+    }
+
     // -------------------------------------------------------------
     // Backend API Base URL Configuration Section
     // -------------------------------------------------------------
