@@ -30,7 +30,7 @@ import org.json.JSONObject
  *
  * Update this constant to your GitHub repository slug before shipping a production release.
  */
-const val GITHUB_REPO = "OWNER/REPO"
+const val GITHUB_REPO = "AliRahman786/Rawih-Grading"
 
 /**
  * Metadata for an individual classical Arabic Rijal book inside `manifest.json`.
